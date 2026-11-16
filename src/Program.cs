@@ -40,44 +40,73 @@ namespace PredatorControlApp
         }
         private static readonly HashSet<string> _reported = new();
         private static bool _dialogOpen;
+        private static readonly object LogLock = new();
         private static Form1? form;
 
         private static string LogPath
         {
             get
             {
-                var dir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (string.IsNullOrEmpty(dir)) dir = Path.GetTempPath();
-                return Path.Combine(dir, "PredatorControl", "crash.log");
+                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+                return Path.Combine(SecureLaunch.ProtectedDataDir, "logs",
+                    identity.User!.Value, "crash.log");
             }
         }
 
         internal static void Report(Exception ex, bool fatal)
         {
             string key = $"{ex.GetType().FullName}|{ex.StackTrace}";
+            string? writtenLog = null, loggingFailure = null;
 
             try
             {
                 var path = LogPath;
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.AppendAllText(path, $"[{DateTime.Now:u}] {(fatal ? "FATAL" : "ERROR")} {ex}\n\n");
+                lock (LogLock)
+                {
+                    SecureLaunch.CreateAdminOnlyDirectory(SecureLaunch.ProtectedDataDir);
+                    SecureLaunch.CreateAdminOnlyDirectory(Path.GetDirectoryName(Path.GetDirectoryName(path)!)!);
+                    SecureLaunch.CreateAdminOnlyDirectory(Path.GetDirectoryName(path)!);
+                    if (File.Exists(path))
+                    {
+                        if (!SecureLaunch.IsAdminOnly(path)) throw new UnauthorizedAccessException("The log file is not protected.");
+                        if (new FileInfo(path).Length > 1024 * 1024) File.Delete(path);
+                    }
+                    File.AppendAllText(path, $"[{DateTime.Now:u}] {(fatal ? "FATAL" : "ERROR")} {ex}\n\n");
+                    writtenLog = path;
+                }
             }
-            catch { }
+            catch (Exception logError)
+            {
+                loggingFailure = logError.Message;
+                try
+                {
+                    string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "PredatorControl", "last-error.txt");
+                    SafeFile.WriteText(fallback, $"[{DateTime.Now:u}] {ex}\nProtected log unavailable: {loggingFailure}");
+                    writtenLog = fallback;
+                }
+                catch { }
+            }
 
             // Never display a modal dialog if Windows is shutting down / logging off
             if (Form1.IsShuttingDown || Environment.HasShutdownStarted) return;
 
-            if (_dialogOpen || !_reported.Add(key)) return;
-
-            _dialogOpen = true;
+            lock (LogLock)
+            {
+                if (_dialogOpen || _reported.Contains(key)) return;
+                if (_reported.Count >= 128) _reported.Clear();
+                _reported.Add(key);
+                _dialogOpen = true;
+            }
             try
             {
                 MessageBox.Show(
-                    $"{(fatal ? "Fatal" : "Error")}: {ex.Message}\n\nLogged to:\n{LogPath}",
+                    $"{(fatal ? "Fatal" : "Error")}: {ex.Message}\n\n" +
+                    (writtenLog != null ? $"Logged to:\n{writtenLog}" : $"Could not write crash log:\n{loggingFailure}"),
                     "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch { }
-            finally { _dialogOpen = false; }
+            finally { lock (LogLock) _dialogOpen = false; }
         }
 
         /// <summary>
@@ -113,16 +142,109 @@ namespace PredatorControlApp
             catch { }
         }
 
+        internal static bool IsDiagnosticPathAllowed(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (!full.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return false;
+                foreach (var folder in new[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.ProgramFiles,
+                    Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.CommonApplicationData })
+                {
+                    string root = Environment.GetFolderPath(folder);
+                    if (root.Length > 0 && full.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--package-check-uninstaller")
+            {
+                try
+                {
+                    if (args.Length != 2) throw new ArgumentException("Expected an uninstaller path.");
+                    StartupInstallation.ValidateUninstaller(args[1]);
+                    Environment.ExitCode = Form1.IsStartupEnabled() ? 10 : 0;
+                }
+                catch { Environment.ExitCode = 1; }
+                return;
+            }
+            // Installer maintenance exits before UI hooks, telemetry or hardware preferences.
+            if (args.Length == 1 && args[0].StartsWith("--package-", StringComparison.Ordinal))
+            {
+                try
+                {
+                    switch (args[0])
+                    {
+                        case "--package-preflight":
+                            StartupInstallation.PrepareDestination();
+                            break;
+                        case "--package-data-preflight":
+                            SecureLaunch.PrepareProtectedDataDirectory();
+                            break;
+                        case "--package-product":
+                            Environment.ExitCode = StartupInstallation.ProductName == "NitroControl" ? 10 : 0;
+                            break;
+                        case "--package-install-startup":
+                        case "--package-install-manual":
+                            StartupInstallation.InstallRunningImage();
+                            if (!Form1.SetStartupEnabled(args[0] == "--package-install-startup"))
+                                Environment.ExitCode = 21;
+                            break;
+                        case "--package-stop":
+                            using (StartupInstallation.StopRunningInstance()) { }
+                            break;
+                        case "--package-prune":
+                            Environment.ExitCode = InstallationCleanup.Run(uninstall: false) ? 0 : 23;
+                            break;
+                        case "--package-clean-legacy-uninstall":
+                            Environment.ExitCode = InstallationCleanup.Run(uninstall: true) ? 0 : 23;
+                            break;
+                        case "--package-uninstall-check":
+                        case "--package-uninstall-full":
+                            if (!SecureLaunch.IsAdminOnly(Environment.ProcessPath!))
+                                throw new IOException("The installed executable is not protected.");
+                            using (StartupInstallation.StopRunningInstance())
+                            {
+                                if (!Form1.CleanUninstall())
+                                    throw new IOException("Startup cleanup could not be verified.");
+                                if (args[0] == "--package-uninstall-full")
+                                    Environment.ExitCode = InstallationCleanup.Run(uninstall: true) ? 0 : 23;
+                            }
+                            break;
+                        default: throw new ArgumentException("Unknown package command.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Environment.ExitCode = 1;
+                    try
+                    {
+                        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "PredatorControl", "last-setup-error.txt");
+                        SafeFile.WriteText(path, args[0] + Environment.NewLine + ex.Message);
+                    }
+                    catch { }
+                }
+                return;
+            }
+            if (args.Length == 1 && args[0].Equals("--clean-uninstall", StringComparison.OrdinalIgnoreCase))
+            {
+                Environment.ExitCode = Form1.CleanUninstall() ? 0 : 1;
+                return;
+            }
             if (args.Length == 2 && args[0] == "--diagnostics")
             {
                 // Read-only compatibility mode: bypass startup preferences, service optimization and UI hooks.
                 try
                 {
-                    using var controller = new WmiController();
-                    File.WriteAllText(Path.GetFullPath(args[1]), controller.ExportDiagnosticReport());
+                    if (!IsDiagnosticPathAllowed(args[1])) throw new ArgumentException("Diagnostics must be written to a .json file outside system folders.");
+                    using var controller = new WmiController(readOnly: true);
+                    SafeFile.WriteText(Path.GetFullPath(args[1]), controller.ExportDiagnosticReport());
                 }
                 catch { Environment.ExitCode = 1; }
                 return;
@@ -148,7 +270,10 @@ namespace PredatorControlApp
 
             if (args.Length > 0 && args[0].Equals("--boot-limit", StringComparison.OrdinalIgnoreCase))
             {
-                ApplyHardwarePreferences(batteryOnly: true); // Fast headless battery charge enforcement mode
+                using var bootLock = SingleInstanceIpc.TryAcquireHardwareLock();
+                if (bootLock == null) return; // The GUI already restores the supported battery preference.
+                try { ApplyHardwarePreferences(batteryOnly: true); }
+                finally { bootLock.ReleaseMutex(); }
                 return;
             }
 

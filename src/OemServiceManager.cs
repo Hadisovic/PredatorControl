@@ -22,7 +22,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
 using System.ServiceProcess;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using System.Management;
@@ -61,26 +63,120 @@ namespace PredatorControlApp
             return ok;
         }
         private static readonly Dictionary<string, (DateTime Stamp, bool Trusted)> ServiceTrust = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, (DateTime Stamp, long Length, string Hash)> ServiceHashes = new(StringComparer.OrdinalIgnoreCase);
 
-        public static ServiceEvidence ReadServiceEvidence(string name)
+        private static string? BinaryFingerprint(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists || !SecureLaunch.IsAdminOnly(path)) return null;
+                lock (ServiceHashes)
+                {
+                    if (ServiceHashes.TryGetValue(path, out var cached) && cached.Stamp == info.LastWriteTimeUtc && cached.Length == info.Length) return cached.Hash;
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    string hash = Convert.ToHexString(SHA256.HashData(stream));
+                    ServiceHashes[path] = (info.LastWriteTimeUtc, info.Length, hash);
+                    return hash;
+                }
+            }
+            catch { return null; }
+        }
+
+        private static uint ReadServiceProcessId(string name)
+        {
+            try
+            {
+                // ServiceController.ServiceHandle asks for broader access than discovery
+                // needs. Query the PID independently so limited access cannot hide an
+                // otherwise installed/running service from diagnostics.
+                using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\CIMV2"),
+                    new ObjectQuery($"SELECT ProcessId FROM Win32_Service WHERE Name='{name}'"),
+                    new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(2) });
+                using var rows = searcher.Get();
+                foreach (ManagementBaseObject row in rows) using (row) return Convert.ToUInt32(row["ProcessId"]);
+            }
+            catch { }
+            return 0;
+        }
+
+        public static ServiceEvidence ReadServiceEvidence(string name, bool refreshFingerprint = false)
         {
             if (!HardwareServices.Contains(name, StringComparer.OrdinalIgnoreCase)) return new(name, false, false, false);
+            return ReadEvidenceCore(name, refreshFingerprint);
+        }
+
+        /// <summary>True only for a known Acer service whose registered binary is protected and Acer-signed.</summary>
+        internal static bool CanManageService(string name) =>
+            (HardwareServices.Contains(name, StringComparer.OrdinalIgnoreCase) ||
+             OptimizationCandidates.Contains(name, StringComparer.OrdinalIgnoreCase)) &&
+            ReadEvidenceCore(name) is { Exists: true, Trusted: true };
+
+        private static ServiceEvidence ReadEvidenceCore(string name, bool refreshFingerprint = false)
+        {
             try
             {
                 using var controller = new ServiceController(name);
                 bool running = controller.Status == ServiceControllerStatus.Running;
                 using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name);
                 string image = Environment.ExpandEnvironmentVariables(key?.GetValue("ImagePath") as string ?? "").Trim();
-                int extension = image.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-                string path = image.StartsWith('"') ? image.Split('"')[1] : extension >= 0 ? image[..(extension + 4)] : "";
-                return new(name, true, running, IsAcerSignedBinary(path));
+                string path = ParseExePath(image);
+                string worker = Path.Combine(Path.GetDirectoryName(path) ?? "", "AcerAgentService.exe");
+                if (refreshFingerprint)
+                {
+                    // Installer replacement can preserve timestamps and length. Discovery
+                    // and write authorization revalidate bytes and signatures explicitly.
+                    lock (ServiceTrust) { ServiceTrust.Remove(path); ServiceTrust.Remove(worker); }
+                    lock (ServiceHashes) { ServiceHashes.Remove(path); ServiceHashes.Remove(worker); }
+                }
+                bool trusted = IsAcerSignedBinary(path);
+                string? protocolHash = null;
+                if (trusted && name == "AASSvc")
+                {
+                    if (IsAcerSignedBinary(worker)) protocolHash = BinaryFingerprint(worker);
+                }
+                uint pid = running ? ReadServiceProcessId(name) : 0;
+                return new(name, true, running, trusted, Version: trusted ? FileVersionInfo.GetVersionInfo(path).FileVersion : null,
+                    BinarySha256: trusted ? BinaryFingerprint(path) : null, ProcessId: pid, ProtocolBinarySha256: protocolHash);
             }
             catch { return new(name, false, false, false); }
         }
 
+        // Quoted paths are taken verbatim; unquoted ones must resolve to an existing file at some ".exe" boundary.
+        internal static string ParseExePath(string image)
+        {
+            image = image.Trim();
+            if (image.StartsWith('"'))
+            {
+                int end = image.IndexOf('"', 1);
+                return end > 1 ? image[1..end] : "";
+            }
+            for (int i = image.IndexOf(".exe", StringComparison.OrdinalIgnoreCase); i >= 0;
+                 i = image.IndexOf(".exe", i + 4, StringComparison.OrdinalIgnoreCase))
+            {
+                string candidate = image[..(i + 4)];
+                if (File.Exists(candidate)) return candidate;
+            }
+            return "";
+        }
+
+        private static bool IsTrustedCatalogPublisher(string catPath)
+        {
+            try
+            {
+#pragma warning disable SYSLIB0057
+                using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(catPath));
+#pragma warning restore SYSLIB0057
+                string name = cert.GetNameInfo(X509NameType.SimpleName, false);
+                return name.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
+                       name.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; } // Fail closed when the signer cannot be read.
+        }
+
         private static bool IsAcerSignedBinary(string path)
         {
-            if (string.IsNullOrEmpty(path)) return false;
+            if (string.IsNullOrEmpty(path) || !SecureLaunch.IsAdminOnly(path)) return false;
             lock (ServiceTrust)
             {
                 DateTime stamp = File.GetLastWriteTimeUtc(path);
@@ -91,7 +187,10 @@ namespace PredatorControlApp
 #pragma warning disable SYSLIB0057
                     using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
 #pragma warning restore SYSLIB0057
-                    trusted = cert.GetNameInfo(X509NameType.SimpleName, false).Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase);
+                    string publisher = cert.GetNameInfo(X509NameType.SimpleName, false);
+                    trusted = publisher.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
+                        publisher.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase) &&
+                        BinaryFingerprint(path) is string reviewed && VerifiedAcerProtocol.ReviewedAttestedBinary(reviewed);
                 }
                 ServiceTrust[path] = (stamp, trusted);
                 return trusted;
@@ -117,8 +216,7 @@ namespace PredatorControlApp
 
                 // Accept only the service's own signed worker child, located beside the service binary.
                 string expanded = Environment.ExpandEnvironmentVariables(servicePath).Trim();
-                int ext = expanded.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-                string servicePathExe = expanded.StartsWith('"') ? expanded.Split('"')[1] : ext >= 0 ? expanded[..(ext + 4)] : "";
+                string servicePathExe = ParseExePath(expanded);
                 string? serviceDir = Path.GetDirectoryName(servicePathExe);
                 if (string.IsNullOrEmpty(serviceDir)) return false;
                 using var child = new ManagementObjectSearcher($"SELECT Name, ParentProcessId, ExecutablePath FROM Win32_Process WHERE ProcessId={pid}");
@@ -130,9 +228,12 @@ namespace PredatorControlApp
                         string name = row["Name"]?.ToString() ?? "";
                         if (!AgentWorkerImages.Contains(name, StringComparer.OrdinalIgnoreCase)) return false;
                         string image = row["ExecutablePath"]?.ToString() ?? "";
-                        string candidate = string.IsNullOrEmpty(image) ? Path.Combine(serviceDir, name) : image;
-                        if (!string.Equals(Path.GetDirectoryName(candidate), serviceDir, StringComparison.OrdinalIgnoreCase)) return false;
-                        return IsAcerSignedBinary(candidate);
+                        if (string.IsNullOrEmpty(image))
+                        {
+                            image = TryGetProcessImage(pid) ?? Path.Combine(serviceDir, name);
+                        }
+                        if (!string.Equals(Path.GetDirectoryName(image), serviceDir, StringComparison.OrdinalIgnoreCase)) return false;
+                        return IsAcerSignedBinary(image);
                     }
             }
             catch { }
@@ -195,6 +296,37 @@ namespace PredatorControlApp
         [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
         private static extern int WinVerifyTrust(IntPtr hwnd, [MarshalAs(UnmanagedType.LPStruct)] Guid pgActionID, ref WINTRUST_DATA pWVTData);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint processAccess, bool bInheritHandle, uint processId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        private static string? TryGetProcessImage(uint pid)
+        {
+            try
+            {
+                IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (h == IntPtr.Zero) return null;
+                try
+                {
+                    var sb = new StringBuilder(1024);
+                    uint size = (uint)sb.Capacity;
+                    if (QueryFullProcessImageName(h, 0, sb, ref size))
+                        return sb.ToString();
+                }
+                finally { CloseHandle(h); }
+            }
+            catch { }
+            return null;
+        }
+
         private const uint WTD_UI_NONE = 2;
         private const uint WTD_REVOKE_NONE = 0;
         private const uint WTD_CHOICE_FILE = 1;
@@ -216,9 +348,11 @@ namespace PredatorControlApp
             };
 
             IntPtr pFileInfo = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
+            bool marshaled = false;
             try
             {
                 Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+                marshaled = true;
                 var data = new WINTRUST_DATA
                 {
                     cbStruct = (uint)Marshal.SizeOf<WINTRUST_DATA>(),
@@ -240,6 +374,7 @@ namespace PredatorControlApp
             }
             finally
             {
+                if (marshaled) Marshal.DestroyStructure<WINTRUST_FILE_INFO>(pFileInfo);
                 Marshal.FreeHGlobal(pFileInfo);
             }
         }
@@ -265,6 +400,11 @@ namespace PredatorControlApp
                 if (!fullPath.StartsWith(driverStore.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 {
                     failureReason = $"Untrusted path: file is located outside DriverStore ({fullPath})";
+                    return false;
+                }
+                if (!SecureLaunch.IsAdminOnly(fullPath))
+                {
+                    failureReason = "Driver/service files must have protected ownership, ACLs and ancestors.";
                     return false;
                 }
 
@@ -337,11 +477,11 @@ namespace PredatorControlApp
                         return false;
                     }
 
-                    // 2. The catalog file must pass WinVerifyTrust
+                    // 2. Every catalog must be signed by a trusted publisher; at least one must be present.
                     bool anyCatValid = false;
                     foreach (var cat in catFiles)
                     {
-                        if (VerifyWinTrust(cat) == 0)
+                        if (VerifyWinTrust(cat) == 0 && IsTrustedCatalogPublisher(cat))
                         {
                             anyCatValid = true;
                             break;
@@ -354,23 +494,13 @@ namespace PredatorControlApp
                         return false;
                     }
 
-                    // 3. Any EXEs in the driver package directory must also be verified as Acer-signed
+                    // 3. EVERY EXE in the driver package directory must be verified as Acer-signed
                     var dirExes = Directory.GetFiles(dir, "*.exe", SearchOption.AllDirectories);
-                    if (dirExes.Length > 0)
+                    foreach (var dirExe in dirExes)
                     {
-                        bool anyExeVerified = false;
-                        foreach (var dirExe in dirExes)
+                        if (!VerifyFileAuthenticity(dirExe, out string exeFail))
                         {
-                            if (VerifyFileAuthenticity(dirExe, out _))
-                            {
-                                anyExeVerified = true;
-                                break;
-                            }
-                        }
-
-                        if (!anyExeVerified)
-                        {
-                            failureReason = $"Driver package contains executables, but none passed Acer signature verification for {Path.GetFileName(fullPath)}";
+                            failureReason = $"Driver package executable rejected ({Path.GetFileName(dirExe)}): {exeFail}";
                             return false;
                         }
                     }
@@ -503,6 +633,8 @@ namespace PredatorControlApp
         public static void EnsureServiceAutoAndRunning(string serviceName)
         {
             if (!IsServiceInstalled(serviceName)) return;
+            // Never enable or start a service whose registered binary is unprotected or not Acer-signed.
+            if (!CanManageService(serviceName)) return;
 
             // 1. Configure startup to Automatic (both via sc.exe and direct registry)
             RunProcess("sc.exe", $"config \"{serviceName}\" start= auto", 2000);

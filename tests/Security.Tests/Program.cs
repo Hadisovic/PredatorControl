@@ -1,3 +1,4 @@
+using System.Security.AccessControl;
 using System.Reflection;
 using System.Diagnostics;
 using System.Net;
@@ -8,7 +9,7 @@ int failed = 0, passed = 0;
 async Task Check(string name, Func<Task<bool>> check)
 {
     try { if (!await check()) throw new Exception("assertion failed"); Console.WriteLine("PASS " + name); passed++; }
-    catch (Exception ex) { Console.WriteLine("FAIL " + name + ": " + ex.GetBaseException().Message); failed++; }
+    catch (Exception ex) { Console.WriteLine("FAIL " + name + ": " + ex.GetBaseException()); failed++; }
 }
 var assembly = typeof(SingleInstanceIpc).Assembly;
 await Check("IPC oversized command is rejected with bounded consumption", async () =>
@@ -48,6 +49,18 @@ await Check("native resource remains locked against replacement", () =>
     }
     finally { Directory.Delete(dir, true); }
 });
+await Check("native loader hash verification rewinds the stream before loading", () =>
+{
+    var secure = assembly.GetType("PredatorControlApp.SecureLaunch")!;
+    var verify = secure.GetMethod("VerifyHashAndRewind", BindingFlags.Static | BindingFlags.NonPublic)!;
+    byte[] bytes = [1, 2, 3, 4, 5];
+    byte[] expected = System.Security.Cryptography.SHA256.HashData(bytes);
+    using var stream = new MemoryStream(bytes);
+    bool matches = (bool)verify.Invoke(null, [stream, expected])!;
+    bool rewound = stream.Position == 0;
+    bool rejectsMismatch = !(bool)verify.Invoke(null, [stream, System.Security.Cryptography.SHA256.HashData([5, 4, 3, 2, 1])])!;
+    return Task.FromResult(matches && rewound && rejectsMismatch && stream.Position == 0);
+});
 await Check("update script preserves exclamation marks with inherited delayed expansion", async () =>
 {
     var type = assembly.GetType("PredatorControlApp.Updater")!;
@@ -77,7 +90,7 @@ await Check("updater validates redirects and caps redirect loops without network
     {
         using var handler = new RedirectHandler(target);
         using var client = new HttpClient(handler);
-        try { using var result = await (Task<HttpResponseMessage>)get.Invoke(null, [client, "https://github.com/start"])!; return false; }
+        try { using var result = await (Task<HttpResponseMessage>)get.Invoke(null, [client, "https://github.com/start", CancellationToken.None])!; return false; }
         catch (InvalidOperationException) { if (handler.Calls > 5) return false; }
     }
     return true;
@@ -117,12 +130,18 @@ await Check("Game Sync edits reject invalid names and preserve a valid profile",
     controller.UpdateProfile(new GameProfile { ExecutableName = "fixture-game.exe", DisplayName = "Updated" });
     return Task.FromResult(controller.Profiles.Count == 1 && controller.Profiles[0].DisplayName == "Updated");
 });
-await Check("startup refuses promotion from the writable test executable", () =>
+await Check("startup refuses the test image in a writable folder without changing its ACL", () =>
 {
-    var prepare = assembly.GetType("PredatorControlApp.SecureLaunch")!.GetMethod("PrepareTaskBinary", BindingFlags.NonPublic | BindingFlags.Static)!;
+    var secure = assembly.GetType("PredatorControlApp.SecureLaunch")!;
+    var prepare = secure.GetMethod("PrepareTaskBinary", BindingFlags.NonPublic | BindingFlags.Static)!;
+    var path = Environment.ProcessPath!;
+    var before = new FileInfo(path).GetAccessControl().GetSecurityDescriptorBinaryForm();
     object?[] args = [null];
-    return Task.FromResult(prepare.Invoke(null, args) == null && !string.IsNullOrWhiteSpace(args[0] as string));
+    bool rejected = prepare.Invoke(null, args) == null && !string.IsNullOrWhiteSpace(args[0] as string);
+    return Task.FromResult(rejected && before.SequenceEqual(new FileInfo(path).GetAccessControl().GetSecurityDescriptorBinaryForm()));
 });
+await AuditChecks.Run(assembly, Check);
+await BundleChecks.Run(assembly, Check);
 Console.WriteLine($"{passed} passed, {failed} failed. Temporary data only; no hardware or elevated operations.");
 return failed == 0 ? 0 : 1;
 

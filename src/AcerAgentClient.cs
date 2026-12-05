@@ -77,10 +77,14 @@ namespace PredatorControlApp
                              HardwareWriteGate.InScope(HardwareFeature.FanManual, "acer-wmi-fans"),
             "LCD_OVERDRIVE" => HardwareWriteGate.InScope(HardwareFeature.LcdOverdrive, "acer-wmi-lcd"),
             "BOOT_SOUND" or "CUSTOM_BOOT_LOGO" => HardwareWriteGate.InScope(HardwareFeature.BootSound, "acer-wmi-misc"),
+            "COOL_BOOST" => HardwareWriteGate.InScope(HardwareFeature.CoolBoost, VerifiedAcerProtocol.CoolBoostBackend),
+            "STICKY_KEY" => HardwareWriteGate.InScope(HardwareFeature.StickyKey, "acer-agent-stickykey"),
             null => HardwareWriteGate.InScope(HardwareFeature.GpuMux, "acer-agent") ||
                     HardwareWriteGate.InScope(HardwareFeature.Power, VerifiedAcerProtocol.PowerBackend) ||
                     HardwareWriteGate.InScope(HardwareFeature.FanAuto, VerifiedAcerProtocol.FanBackend) || HardwareWriteGate.InScope(HardwareFeature.FanMax, VerifiedAcerProtocol.FanBackend) ||
                     HardwareWriteGate.InScope(HardwareFeature.FanManual, VerifiedAcerProtocol.FanBackend) ||
+                    HardwareWriteGate.InScope(HardwareFeature.CoolBoost, VerifiedAcerProtocol.CoolBoostBackend) ||
+                    HardwareWriteGate.InScope(HardwareFeature.StickyKey, "acer-agent-stickykey") ||
                     HardwareWriteGate.InScope(HardwareFeature.WinKey, "acer-wmi-winkey") ||
                     HardwareWriteGate.InScope(HardwareFeature.Power, "acer-wmi-profile") ||
                     HardwareWriteGate.InScope(HardwareFeature.FanAuto, "acer-wmi-fans") ||
@@ -130,35 +134,9 @@ namespace PredatorControlApp
             try
             {
                 var service = OemServiceManager.ReadServiceEvidence("AASSvc");
-                if (VerifiedAcerProtocol.ReviewedService(service))
-                    return await SendReviewedSessionAsync(packetId, jsonPayload, service, Math.Max(timeoutMs, 2000)).ConfigureAwait(false);
-                using var deadline = new CancellationTokenSource(timeoutMs);
-                byte[] payload = Encoding.UTF8.GetBytes(jsonPayload);
-                if (payload.Length > 16384) return null;
-                byte[] packet = new byte[8 + payload.Length];
-                MagicBytes.CopyTo(packet, 0); BitConverter.GetBytes(packetId).CopyTo(packet, 4); payload.CopyTo(packet, 8);
-                // Select a trusted endpoint before sending. Never retry a dispatched write on another transport.
-                if (AcerAgentEndpoint.TcpTrusted(TcpPort, out uint trustedListenerPid))
-                {
-                    using var tcp = new TcpClient();
-                    await tcp.ConnectAsync(Host, TcpPort, deadline.Token).ConfigureAwait(false);
-                    if (!AcerAgentEndpoint.TcpConnectedToTrustedServer(tcp.Client, TcpPort, trustedListenerPid))
-                        return null;
-                    using var stream = tcp.GetStream();
-                    if (write && !IsAuthorizedWrite()) return null;
-                    await stream.WriteAsync(packet, deadline.Token).ConfigureAwait(false);
-                    return await AcerAgentProtocol.ReadReply(stream, packetId, deadline.Token).ConfigureAwait(false);
-                }
-                foreach (string name in AgentPipes)
-                {
-                    using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
-                    try { await pipe.ConnectAsync(25, deadline.Token).ConfigureAwait(false); }
-                    catch (TimeoutException) { continue; }
-                    if (!AcerAgentEndpoint.PipeTrusted(pipe.SafePipeHandle)) continue;
-                    if (write && !IsAuthorizedWrite()) return null;
-                    await pipe.WriteAsync(packet, deadline.Token).ConfigureAwait(false);
-                    return await AcerAgentProtocol.ReadReply(pipe, packetId, deadline.Token).ConfigureAwait(false);
-                }
+                if (!VerifiedAcerProtocol.ReviewedService(service))
+                    return null;
+                return await SendReviewedSessionAsync(packetId, jsonPayload, service, Math.Max(timeoutMs, 2000)).ConfigureAwait(false);
             }
             catch { /* Failure, cancellation or ambiguous acknowledgement must never cause a second write. */ }
             finally { _sendLock.Release(); }

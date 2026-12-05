@@ -25,7 +25,15 @@ public sealed record OemModelCatalogEntry(
     int SystemFanCount,
     IReadOnlyList<OemGpuOverclockOffsets> GpuProfiles,
     bool SupportsEcLogo = false,
-    bool Is2024PlusChassis = false);
+    bool Is2024PlusChassis = false,
+    bool SupportsLightbar = false,
+    bool SupportsMagKey = false,
+    bool DynamicLighting = false,
+    bool SupportsGpu2Fan = false,
+    bool SupportsCoolBoost = false,
+    bool SupportsStickyKey = false,
+    bool SupportsAutoRefreshRate = false,
+    bool SupportsPanelDfrMode = false);
 
 public static class DynamicDeviceProfileCatalog
 {

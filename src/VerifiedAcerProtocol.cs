@@ -10,6 +10,7 @@ internal static class VerifiedAcerProtocol
     internal const string Family = "acer-agent-5.2";
     internal const string PowerBackend = "acer-agent-profile";
     internal const string FanBackend = "acer-agent-fans";
+    internal const string CoolBoostBackend = "acer-agent-coolboost";
     internal const string AgentSha256 = "FA8C50E604CA71F93314209414D35622A265D1CB65532798DF810C17FC042201";
     internal const string AgentSha256_2108 = "46533208B86B48EA901C8CE41368C44B512BA57B941D3E02048B08C039959484";
     internal const string CentralSha256 = "63855F9D6BD706145E82A8CBFEA5A26ECD273ED2E16674C4CA17A2F9025475D9";
@@ -86,13 +87,23 @@ internal static class VerifiedAcerProtocol
     {
         cpu = null!;
         gpu = null!;
-        if (fans.Count != 2) return false;
+        if (fans.Count < 2) return false;
         var cpus = fans.Where(f => string.Equals(f.Name.Trim(), "CPU", StringComparison.OrdinalIgnoreCase)).ToArray();
         var gpus = fans.Where(f => string.Equals(f.Name.Trim(), "GPU", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (cpus.Length != 1 || gpus.Length != 1) return false;
         cpu = cpus[0];
         gpu = gpus[0];
         return TryGetCustomSliderRange(cpu, out _, out _) && TryGetCustomSliderRange(gpu, out _, out _);
+    }
+
+    internal static bool TryGetAuxOrGpu2Fan(IReadOnlyList<OemFanChannel> fans, out OemFanChannel aux)
+    {
+        aux = null!;
+        if (fans.Count < 3) return false;
+        var candidates = fans.Where(f => f.Name.Trim().ToUpperInvariant() is "SYS" or "AUX" or "GPU2").ToArray();
+        if (candidates.Length != 1) return false;
+        aux = candidates[0];
+        return TryGetCustomSliderRange(aux, out _, out _);
     }
 
     internal static bool TryGetCustomSliderRange(OemFanChannel fan, out int minimum, out int maximum)

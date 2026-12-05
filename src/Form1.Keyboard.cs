@@ -16,6 +16,17 @@ public partial class Form1
     private Label? _lblChassisLogoBrightness;
     private Label? _lblChassisLogoSpeed;
     private Label? _lblChassisLogoStatus;
+    private Label? _lblDynamicLightingWarning;
+    private PredatorDropDown? _cboLightbarMode;
+    private PredatorButton? _btnLightbarColor;
+    private PredatorSlider? _lightbarBrightnessSlider;
+    private PredatorSlider? _lightbarSpeedSlider;
+    private Label? _lblLightbarMode;
+    private Label? _lblLightbarBrightness;
+    private Label? _lblLightbarSpeed;
+    private Label? _lblLightbarStatus;
+    private Color _lightbarColor = Color.FromArgb(0, 229, 255);
+    private bool _lightbarBusy;
     private ChassisLogoMode[] _chassisLogoModeValues = [ChassisLogoMode.Static];
     private Color _chassisLogoColor = Color.FromArgb(0, 229, 255);
     private bool _updatingChassisLogo;
@@ -30,8 +41,9 @@ public partial class Form1
     private static string KeyboardUiSignature(KeyboardControlProjection projection, HardwareCapabilities capabilities)
     {
         var logoStatus = capabilities.Results.GetValueOrDefault(HardwareFeature.ChassisLogo)?.Status ?? CapabilityStatus.Unsupported;
+        var lightbarStatus = capabilities.Results.GetValueOrDefault(HardwareFeature.Lightbar)?.Status ?? CapabilityStatus.Unsupported;
         var logoModes = string.Join(',', capabilities.ChassisLighting.SupportedModes.Select(m => (int)m));
-        return $"{projection.Rgb}|{projection.ZoneCount}|{string.Join(',', projection.Effects)}|{projection.Power}|{projection.Brightness}|{projection.EffectSpeed}|{projection.IdleTimeout}|{projection.FixedColor}|{capabilities.SupportsChassisLogo}|{capabilities.ChassisLighting.Kind}|{logoModes}|{logoStatus}";
+        return $"{projection.Rgb}|{projection.ZoneCount}|{string.Join(',', projection.Effects)}|{projection.Power}|{projection.Brightness}|{projection.EffectSpeed}|{projection.IdleTimeout}|{projection.FixedColor}|{capabilities.SupportsChassisLogo}|{capabilities.ChassisLighting.Kind}|{logoModes}|{logoStatus}|{capabilities.WindowsDynamicLightingEnabled}|{capabilities.SupportsLightbar}|{lightbarStatus}";
     }
 
     private void RefreshKeyboardCapabilityUi(HardwareCapabilities capabilities)
@@ -61,6 +73,10 @@ public partial class Form1
                 _switchChassisLogo = null; _cboChassisLogoMode = null; _btnChassisLogoColor = null;
                 _chassisLogoBrightnessSlider = null; _chassisLogoSpeedSlider = null;
                 _lblChassisLogoToggle = _lblChassisLogoMode = _lblChassisLogoBrightness = _lblChassisLogoSpeed = _lblChassisLogoStatus = null;
+                _lblDynamicLightingWarning = null;
+                _cboLightbarMode = null; _btnLightbarColor = null;
+                _lightbarBrightnessSlider = null; _lightbarSpeedSlider = null;
+                _lblLightbarMode = _lblLightbarBrightness = _lblLightbarSpeed = _lblLightbarStatus = null;
                 _lblBrightHdr = null!; _lblSpeedHdr = null!;
                 _btnAllZones = _btnCustomColor = null!;
                 _btnSaveRgbProfile = _btnNewRgbProfile = _btnDeleteRgbProfile = null!;
@@ -298,6 +314,26 @@ public partial class Form1
         {
             _chassisLogoBusy = false;
             if (!IsDisposed) UpdateChassisLogoUi();
+        }
+    }
+
+    private async Task ApplyRearLightbarFromClassicAsync(byte mode, byte speed, byte brightness, Color color)
+    {
+        if (!_wmi.Capabilities.SupportsLightbar || _lightbarBusy) return;
+        _lightbarBusy = true;
+        try
+        {
+            var result = await Task.Run(() => _wmi.SetRearLightbar(mode, speed, brightness, 0, color));
+            if (!IsDisposed)
+            {
+                if (_lblLightbarStatus != null) _lblLightbarStatus.Text = result.Message;
+                _jelli?.PublishState();
+            }
+        }
+        catch (Exception ex) { if (!IsDisposed) Program.Report(ex, false); }
+        finally
+        {
+            _lightbarBusy = false;
         }
     }
 }

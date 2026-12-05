@@ -9,7 +9,7 @@ import { QuickMenu } from './components/context-menu/QuickMenu'
 import { ClickArbiter } from './bridge/clicks'
 import { Settings, GamingHud } from './components/gaming-settings/Settings'
 
-import { tabs, restoreTab, sectionTab, canPreviewZones, canShowChassisLogo, formatCapabilityStatus, deviceBrand, powerProfileSummary } from './bridge/dashboard'
+import { tabs, restoreTab, visibleSectionsForTab, canPreviewZones, canShowChassisLogo, formatCapabilityStatus, deviceBrand, powerProfileSummary } from './bridge/dashboard'
 export function App() {
   const [state, setState] = useState<State | null>(null)
   const [layout, setLayout] = useState<Layout>({surface: 'compact', creatureX: 20, creatureY: 0, flyout: false, panelLeft: 180})
@@ -76,7 +76,11 @@ export function App() {
     () => send('surface', layout.surface === 'summary' ? 'compact' : 'summary'),
     () => send('surface', 'dashboard'))
   const context = () => { clicks.current.cancel(); send('surface', 'menu') }
-  const sections = state?.sections.filter(s => sectionTab(s.id) === tab) ?? []
+  const sections = visibleSectionsForTab(tab, state?.sections ?? [], {
+    supportsRgb: state?.keyboard?.supportsRgb,
+    chassisLighting: state?.chassisLighting,
+    lightbar: state?.lightbar,
+  })
   const brand = deviceBrand(state?.compatibility?.chassisFamily)
   const versionLabel = state ? `${state.version}${state.revision ? ` rev ${state.revision}` : ''}` : '1.4.2'
   return <main className={`theme-teal ${layout.surface} ${layout.flyout ? 'flyout' : ''} ${suspended ? 'suspended' : ''}`} onPointerDown={e => { if (e.target === e.currentTarget) send('surface', 'compact') }}>
@@ -112,7 +116,8 @@ export function App() {
           </>}
           {tab === 'Hardware' && <div className="section-intro"><span className="cooling-state">{state?.fanMode || 'Unavailable'}</span><div className="inline-metrics"><Metric state={state} name="cpuTemp"/><Metric state={state} name="gpuTemp"/></div></div>}
           {tab === 'Keyboard' && <div className="keyboard-intro"><span className="eyebrow">{state?.keyboard?.supportsRgb ? 'RGB KEYBOARD' : state?.keyboard?.kind === 'binary' ? (state.keyboard.fixedColor ? 'FIXED BACKLIGHT' : 'ON / OFF BACKLIGHT') : 'KEYBOARD UNVERIFIED'}</span><span className="compact-hint">{state?.keyboard?.kind === 'binary' ? 'No brightness adjustment' : 'Hardware controls'}</span></div>}
-          <div className="section-grid">{sections.filter(s => (s.id !== 'rgb' || state?.keyboard?.supportsRgb) && (s.id !== 'chassisLogo' || canShowChassisLogo(state?.chassisLighting))).map(s => s.id === 'keyboardProfile'
+          {tab === 'Keyboard' && state?.windowsDynamicLighting && <p className="footnote" role="status">Windows Dynamic Lighting is enabled and may override app RGB effects.</p>}
+          <div className="section-grid">{sections.map(s => s.id === 'keyboardProfile'
             ? <section className="hardware-card card-keyboardProfile" key={s.id}><details><summary>Keyboard compatibility</summary><p className="footnote">{state?.keyboard?.evidence}</p><p className="footnote" role="status">{state?.keyboard?.notice}</p>{state?.chassisLighting && !canShowChassisLogo(state.chassisLighting) && <p className="footnote" role="status">Rear Logo / Chassis Lighting: {state.chassisLighting.statusExplanation || formatCapabilityStatus(state.chassisLighting.status, state.chassisLighting.evidence)}</p>}<div className="controls">{s.controls.map(c => <HardwareControl key={c.id} control={c}/>)}</div>{state?.keyboard?.kind === 'binary' && state.keyboard.supportsIdleTimeout && <p className="footnote">With idle sleep enabled, typing wakes the backlight. Its enabled preference stays on.</p>}</details></section>
             : <section className={`hardware-card card-${s.id}`} key={s.id}><div className="card-heading"><h2>{s.label}</h2>{s.id === 'power' ? <span className="status-pill">{powerProfileSummary(state?.powerMode, s.controls).activeLabel}</span> : s.id === 'fans' && state?.fanMode ? <span className="status-pill">{state.fanMode}</span> : s.id === 'chassisLogo' && state?.chassisLighting?.state ? <span className="status-pill">{state.chassisLighting.state.enabled ? `${state.chassisLighting.state.mode} · ${state.chassisLighting.state.brightness}%` : 'Off'}</span> : <span aria-hidden="true" className="card-indicator"/>}</div>
             {s.id === 'rgb' && canPreviewZones(state?.keyboard?.supportsRgb ?? false, s.controls.map(c => c.id), state?.keyboard?.zoneCount ?? 0) && <div className="keyboard-preview" aria-label="Keyboard lighting zones">{Array.from({length: state?.keyboard?.zoneCount ?? 0}, (_, i) => i).map(z => <button aria-label={`Select zone ${z+1}`} key={z} onClick={() => send('control',{id: `rgb.zone${z}`,value:null})}>{Array.from({length:12},(_,i)=><i key={i}/>)}</button>)}</div>}
@@ -120,7 +125,9 @@ export function App() {
             <>{s.id === 'rgb' ? <RgbControls controls={s.controls} zoneCount={state?.keyboard?.zoneCount ?? 0}/> : <div className="controls">{s.controls.map(c => <HardwareControl key={c.id} control={c}/>)}</div>}</>
             {s.id === 'chassisLogo' && state?.chassisLighting && <p className="footnote">{state.chassisLighting.canVerify ? 'Hardware readback verified.' : 'Firmware readback unverified; showing last applied state.'} {state.chassisLighting.evidence}</p>}
             {s.id === 'power' && (state?.powerNotice || state?.powerPlanNotice) && <p className="footnote">{state.powerNotice || state.powerPlanNotice}</p>}
-            {s.id === 'gpu' && <p className="footnote">{state?.gpuNotice}</p>}{s.id === 'games' && <p className="footnote">{state?.gameSyncStatus}</p>}{s.id === 'battery' && state?.batteryNotice && <details className="card-details"><summary>Battery health</summary><p className="footnote">{state.batteryNotice}</p></details>}
+            {s.id === 'power' && state?.throttleReasons && state.throttleReasons !== 'None' && <p className="footnote">GPU throttle reasons: {state.throttleReasons}</p>}
+            {s.id === 'fans' && state?.coolBoost?.supported && <p className="footnote">CoolBoost requires Fan Mode = Auto.</p>}
+            {s.id === 'gpu' && <p className="footnote">{state?.muxPendingReboot?.rebootRequired ? `Pending restart: GPU mode ${state.muxPendingReboot.pendingMode} will be active on next boot.` : state?.gpuNotice}</p>}{s.id === 'games' && <p className="footnote">{state?.gameSyncStatus}</p>}{s.id === 'battery' && state?.batteryNotice && <details className="card-details"><summary>Battery health</summary><p className="footnote">{state.batteryNotice}</p></details>}
             {s.id === 'keyboard' && s.controls.length === 0 && <p className="muted">No verified control interface. See keyboard compatibility below.</p>}
           </section>)}</div>
           {tab === 'Games' && state && <GamingHud state={state}/>}

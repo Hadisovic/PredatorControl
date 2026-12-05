@@ -4,7 +4,8 @@ public enum KeyboardKind { Unknown, Binary, Rgb, None }
 
 public sealed record KeyboardCapabilities(KeyboardKind Kind, string Evidence, string? FixedColor = null,
     int ZoneCount = 0, IReadOnlyList<int>? Effects = null, bool IdleTimeoutSupported = false,
-    bool BrightnessSupported = true, bool EffectSpeedSupported = true, bool PowerToggleSupported = true)
+    bool BrightnessSupported = true, bool EffectSpeedSupported = true, bool PowerToggleSupported = true,
+    bool DynamicLightingActive = false)
 {
     public bool SupportsPower => PowerToggleSupported && (Kind is KeyboardKind.Binary or KeyboardKind.Rgb);
     public bool SupportsBrightness => Kind == KeyboardKind.Rgb && BrightnessSupported;

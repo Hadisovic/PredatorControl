@@ -21,7 +21,7 @@ public enum CapabilityStatus
     Unavailable = TemporarilyUnavailable
 }
 public enum ConfidenceLevel { None, Low, Medium, High }
-public enum HardwareFeature { Power, FanAuto, FanMax, FanManual, FanCurve, AuxFan, CoolBoost, KeyboardPower, KeyboardTimeout, Rgb, BatteryLimit, GpuMux, LcdOverdrive, BootSound, UsbCharging, WinKey, PerformanceKey, GpuOverclock, TrueHarmony, Lightbar, ChassisLogo, MagKey }
+public enum HardwareFeature { Power, FanAuto, FanMax, FanManual, FanCurve, AuxFan, CoolBoost, KeyboardPower, KeyboardTimeout, Rgb, BatteryLimit, GpuMux, LcdOverdrive, BootSound, UsbCharging, WinKey, PerformanceKey, GpuOverclock, TrueHarmony, Lightbar, ChassisLogo, MagKey, StickyKey, AutoRefreshRate, PanelDfrMode }
 
 [Flags]
 public enum AcerFeature : uint
@@ -55,7 +55,7 @@ public sealed record DeviceIdentity
     {
         get
         {
-            var models = Regex.Matches(Clean(Model) + " " + Clean(ProductName), @"\b(?:PHN|PH3D|PH|PTN|PTX|PT|ANV|AN|PO\d?|N\d{2})\d{0,3}S?-\d{2,3}S?T?(?![0-9A-Za-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            var models = Regex.Matches(Clean(Model) + " " + Clean(ProductName), @"\b(?:PHN|PH3D|PH|PTN|PTX|PT|ANV|AN)[0-9]{2,3}S?-(?:[0-9]{2,3}S?T?|I[0-9]{2})\b|\b[TN][0-9]{4}(?:-[A-Z])?\b|\b(?:PO\d?|N\d{2})-[0-9]{2,3}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 .Select(m => m.Value.ToUpperInvariant()).Distinct().ToArray();
             return models.Length == 1 ? models[0] : ""; // Contradictory fields cannot select firmware.
         }
@@ -129,6 +129,60 @@ public static class FanCurveSafety
     }
 }
 
+public sealed class FanCurveHysteresisController
+{
+    public const long DownstepHoldMs = 3000;
+    private readonly Queue<int> _cpuHistory = new(3);
+    private readonly Queue<int> _gpuHistory = new(3);
+    private int _currentCpuSpeed = -1;
+    private int _currentGpuSpeed = -1;
+    private long _lastCpuDownstepTick;
+    private long _lastGpuDownstepTick;
+
+    public (int CpuAvg, int GpuAvg) RecordSample(int cpuTemp, int gpuTemp)
+    {
+        Enqueue3(_cpuHistory, cpuTemp);
+        Enqueue3(_gpuHistory, gpuTemp);
+        return ((int)Math.Round(_cpuHistory.Average()), (int)Math.Round(_gpuHistory.Average()));
+    }
+
+    public int ApplyStep(bool isCpu, int targetSpeed, long nowTickMs)
+    {
+        ref int current = ref (isCpu ? ref _currentCpuSpeed : ref _currentGpuSpeed);
+        ref long lastDown = ref (isCpu ? ref _lastCpuDownstepTick : ref _lastGpuDownstepTick);
+
+        if (current < 0 || targetSpeed >= current)
+        {
+            current = targetSpeed;
+            lastDown = nowTickMs;
+            return current;
+        }
+
+        if (nowTickMs - lastDown >= DownstepHoldMs)
+        {
+            current = targetSpeed;
+            lastDown = nowTickMs;
+        }
+        return current;
+    }
+
+    public void Reset()
+    {
+        _cpuHistory.Clear();
+        _gpuHistory.Clear();
+        _currentCpuSpeed = -1;
+        _currentGpuSpeed = -1;
+        _lastCpuDownstepTick = 0;
+        _lastGpuDownstepTick = 0;
+    }
+
+    private static void Enqueue3(Queue<int> queue, int value)
+    {
+        if (queue.Count >= 3) queue.Dequeue();
+        queue.Enqueue(value);
+    }
+}
+
 public sealed record ServiceEvidence(string Name, bool Exists, bool Running, bool Trusted, bool InterfaceWorking = false,
     string? Version = null, string? BinarySha256 = null, uint ProcessId = 0, string? ProtocolBinarySha256 = null);
 public sealed record EvidenceRecord(string Source, string Check, string ObservedValue, ConfidenceLevel Confidence);
@@ -194,7 +248,10 @@ public sealed record HardwareDiscovery
     public IReadOnlyList<ProtocolEvidence> Protocols { get; init; } = Array.Empty<ProtocolEvidence>();
     public OemKeyboardInfo? DetectedKeyboard { get; init; }
     public bool? EcLogoSupportedByModel { get; init; }
+    public bool? LightbarSupportedByModel { get; init; }
     public (byte Major, byte Minor)? SmbiosType172Version { get; init; }
+    public IReadOnlyDictionary<byte, ushort>? SmbiosType172Features { get; init; }
+    public bool WindowsDynamicLightingEnabled { get; init; }
     public ChassisLogoState? CurrentChassisLogo { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 }
@@ -223,6 +280,8 @@ public record HardwareCapabilities
     public IReadOnlyDictionary<string, ServiceEvidence> Services { get; init; } = new Dictionary<string, ServiceEvidence>();
     public IReadOnlyDictionary<string, TelemetryChannelEvidence> TelemetryChannels { get; init; } = new Dictionary<string, TelemetryChannelEvidence>();
     public int GpuModeMask { get; init; }
+    public int? PendingGpuMode { get; init; }
+    public bool GpuMuxRebootRequired { get; init; }
     public bool? BatteryLimitEnabled { get; init; }
     public byte? ActivePowerMode { get; init; }
     public bool? NitroBatteryBoostReady { get; init; }
@@ -241,6 +300,8 @@ public record HardwareCapabilities
     public bool SupportsRgbLighting => CanWrite(HardwareFeature.Rgb);
     public bool SupportsChassisLogo => CanWrite(HardwareFeature.ChassisLogo);
     public bool SupportsEcLogo => ChassisLighting.Supported && ChassisLighting.Kind == ChassisLogoKind.EcLogo;
+    public bool SupportsLightbar => CanWrite(HardwareFeature.Lightbar);
+    public bool WindowsDynamicLightingEnabled { get; init; }
     public bool SupportsCoolBoost => CanWrite(HardwareFeature.CoolBoost);
     public bool SupportsBatteryControl => CanWrite(HardwareFeature.BatteryLimit);
     public bool SupportsGpuMux => CanWrite(HardwareFeature.GpuMux);
@@ -248,7 +309,10 @@ public record HardwareCapabilities
     public bool SupportsBootSound => CanWrite(HardwareFeature.BootSound);
     public bool SupportsUsbCharging => CanWrite(HardwareFeature.UsbCharging);
     public bool SupportsWinKey => CanWrite(HardwareFeature.WinKey);
-    public bool HasAuxFan => Sensors.ContainsKey("auxFanRpm");
+    public bool SupportsStickyKey => CanWrite(HardwareFeature.StickyKey);
+    public bool SupportsAutoRefreshRate => CanWrite(HardwareFeature.AutoRefreshRate);
+    public bool SupportsPanelDfrMode => CanWrite(HardwareFeature.PanelDfrMode);
+    public bool HasAuxFan => Sensors.ContainsKey("auxFanRpm") || CanWrite(HardwareFeature.AuxFan);
     public int PowerModeCount => PowerModes.Count;
     public string[] PowerModeLabels => PowerModes.Select(m => m.Label).ToArray();
     public byte[] PowerModeValues => PowerModes.Select(m => m.Value).ToArray();
@@ -519,6 +583,24 @@ public static class DeviceProfileResolver
             chassisLighting = new(false, ChassisLogoKind.EcLogo, Array.Empty<ChassisLogoMode>(), true, true, true, false,
                 results[HardwareFeature.ChassisLogo].Evidence);
         }
+        bool modelSupportsLightbar = d.Identity.IsAcer && (d.LightbarSupportedByModel ?? catalogEntry?.SupportsLightbar ?? false);
+        if (modelSupportsLightbar && d.Methods.Contains("SetGamingKBBacklight") && d.Methods.Contains("SetGamingRgbKb"))
+        {
+            results[HardwareFeature.Lightbar] = new(CapabilityStatus.Supported, "acer-wmi-lightbar",
+                "Verified EC Rear Lightbar (0x10 / target=2) via SetGamingKBBacklight and SetGamingRgbKb.",
+                Writable: true, CanVerify: false, Confidence: ConfidenceLevel.Medium);
+        }
+        else if (modelSupportsLightbar)
+        {
+            results[HardwareFeature.Lightbar] = new(CapabilityStatus.TemporarilyUnavailable, "acer-wmi-lightbar",
+                "Model supports EC lightbar, but required WMI lighting methods are unavailable.",
+                Writable: false, CanVerify: false, Confidence: ConfidenceLevel.Low, RestrictionCode: "interface-unavailable");
+        }
+        if (protocol?.Fans is { Count: > 0 } && VerifiedAcerProtocol.TryGetAuxOrGpu2Fan(protocol.Fans, out _))
+        {
+            Bind(new(HardwareFeature.AuxFan, VerifiedAcerProtocol.FanBackend, Service: "AASSvc", CanVerify: true),
+                "Verified 3rd/AUX/GPU2 fan channel from AASSvc SUPPORT_FAN_CONTROL.");
+        }
         if (protocol?.Fans is { Count: > 0 } && p?.Bindings.Any(b => b.Feature is HardwareFeature.FanManual or HardwareFeature.FanCurve or HardwareFeature.AuxFan) != true &&
             !VerifiedAcerProtocol.TryGetCpuGpuFans(protocol.Fans, out _, out _))
         {
@@ -527,6 +609,25 @@ public static class DeviceProfileResolver
             results[HardwareFeature.FanCurve] = new(CapabilityStatus.Unsupported, "none",
                 "The reviewed OEM service exposes fixed custom speeds, not editable fan curves.");
         }
+        if (d.Identity.IsAcer && d.Services.TryGetValue("AASSvc", out var aasFeatureSvc) &&
+            aasFeatureSvc is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true } &&
+            VerifiedAcerProtocol.ReviewedService(aasFeatureSvc))
+        {
+            if (catalogEntry?.SupportsCoolBoost == true && !results[HardwareFeature.CoolBoost].CanWrite)
+                Bind(new(HardwareFeature.CoolBoost, VerifiedAcerProtocol.CoolBoostBackend, Service: "AASSvc", CanVerify: true),
+                    "PredatorSense 5.2 AASSvc COOL_BOOST (Auto fan mode only).");
+            if (catalogEntry?.SupportsStickyKey == true)
+                Bind(new(HardwareFeature.StickyKey, "acer-agent-stickykey", Service: "AASSvc", CanVerify: true),
+                    "PredatorSense 5.2 AASSvc STICKY_KEY control.");
+        }
+        if (d.Identity.IsAcer && catalogEntry?.SupportsAutoRefreshRate == true)
+            results[HardwareFeature.AutoRefreshRate] = new(CapabilityStatus.NotYetVerified, "acer-sys-monitor",
+                "Model supports AUTO_REFRESH_RATE via AcerSysHardwareService (unverified on this host).",
+                Writable: false, CanVerify: true, Confidence: ConfidenceLevel.Low, RestrictionCode: "unverified-model");
+        if (d.Identity.IsAcer && catalogEntry?.SupportsPanelDfrMode == true)
+            results[HardwareFeature.PanelDfrMode] = new(CapabilityStatus.NotYetVerified, "acer-sys-monitor",
+                "Model supports PANEL_DFR_MODE via AcerSysHardwareService (unverified on this host).",
+                Writable: false, CanVerify: true, Confidence: ConfidenceLevel.Low, RestrictionCode: "unverified-model");
         if (p?.Keyboard.Kind is KeyboardKind.Binary or KeyboardKind.None)
             results[HardwareFeature.Rgb] = new(CapabilityStatus.Unsupported, "none", "Selected keyboard profile does not implement RGB.");
         if (p?.UnsupportedFeatures != null)
@@ -557,7 +658,7 @@ public static class DeviceProfileResolver
         }
         if (keyboard.Kind == KeyboardKind.Binary && !results[HardwareFeature.KeyboardPower].CanWrite)
             keyboard = new(KeyboardKind.Unknown, "Known fixed-color policy; APGe configuration is currently unavailable.");
-        keyboard = keyboard with { Effects = keyboard.Effects == null ? null : Array.AsReadOnly(keyboard.Effects.ToArray()), IdleTimeoutSupported = results[HardwareFeature.KeyboardTimeout].CanWrite };
+        keyboard = keyboard with { Effects = keyboard.Effects == null ? null : Array.AsReadOnly(keyboard.Effects.ToArray()), IdleTimeoutSupported = results[HardwareFeature.KeyboardTimeout].CanWrite, DynamicLightingActive = d.WindowsDynamicLightingEnabled };
         AcerFeature flags = AcerFeature.None;
         foreach (var pair in new[] { (HardwareFeature.Rgb, AcerFeature.RgbLighting), (HardwareFeature.CoolBoost, AcerFeature.CoolBoost),
             (HardwareFeature.BatteryLimit, AcerFeature.BatteryLimit), (HardwareFeature.GpuMux, AcerFeature.GpuMux),
@@ -579,12 +680,28 @@ public static class DeviceProfileResolver
                 ? resolvedModes.FirstOrDefault(m => m.WindowsScheme == d.WindowsPowerPlans.ActiveScheme)?.Value
                 : (powerBackend == VerifiedAcerProtocol.PowerBackend ? protocol?.CurrentPowerMode : powerBackend is "acer-wmi-profile" or PredatorWmiOperationModeBackend ? d.PredatorOperationMode : d.NitroOperationMode) is byte opMode && resolvedModes.Any(m => m.Value == opMode) ? opMode : null
             : null;
+        string? powerRestrictionCode = null;
+        if (results[HardwareFeature.Power].CanWrite)
+        {
+            if (powerBackend is NitroPowerProfileCoordinator.OperationModePipeBackend or NitroPowerProfileCoordinator.OperationModeWmiBackend && d.NitroBatteryBoostReady == false)
+                powerRestrictionCode = "battery-below-40";
+            else if (powerBackend == VerifiedAcerProtocol.PowerBackend && protocol?.BatteryBoostReady == false)
+                powerRestrictionCode = "battery-below-40";
+            else if (powerBackend == VerifiedAcerProtocol.PowerBackend && protocol?.AdaptorReady != true)
+                powerRestrictionCode = d.SmbiosType172Features != null && d.SmbiosType172Features.TryGetValue(0x0E, out ushort acFlags) && (acFlags & 0x0C) != 0
+                    ? "usb-pd-partial-power"
+                    : "on-battery";
+            if (powerRestrictionCode != null)
+                results[HardwareFeature.Power] = results[HardwareFeature.Power] with { RestrictionCode = powerRestrictionCode };
+        }
         string? powerNotice = powerBackend switch
         {
             "windows-power-plan" when d.WindowsPowerPlans.Modes.Count <= 1 || !d.WindowsPowerPlans.ActiveScheme.HasValue =>
                 d.WindowsPowerPlans.Evidence,
             NitroPowerProfileCoordinator.OperationModePipeBackend or NitroPowerProfileCoordinator.OperationModeWmiBackend when d.NitroBatteryBoostReady == false =>
                 "Battery is below 40% (BatteryBoost inactive); only Default mode is available until battery charges above 40% on AC.",
+            VerifiedAcerProtocol.PowerBackend when powerRestrictionCode == "usb-pd-partial-power" =>
+                "USB-PD partial power detected; Turbo and high-wattage Performance modes are restricted until full AC adaptor is connected.",
             VerifiedAcerProtocol.PowerBackend when protocol?.BatteryBoostReady == false || protocol?.AdaptorReady != true =>
                 "Firmware has not confirmed battery and adaptor readiness. Higher performance modes are unavailable.",
             _ => null
@@ -620,6 +737,7 @@ public static class DeviceProfileResolver
             Results = new ReadOnlyDictionary<HardwareFeature, CapabilityEvidence>(results),
             Resolutions = resolutions,
             ChassisLighting = chassisLighting,
+            WindowsDynamicLightingEnabled = d.WindowsDynamicLightingEnabled,
             PowerModes = Array.AsReadOnly(resolvedModes),
             ActivePowerMode = activePowerMode,
             NitroBatteryBoostReady = d.NitroBatteryBoostReady,

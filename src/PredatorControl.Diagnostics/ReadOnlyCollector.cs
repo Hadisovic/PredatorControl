@@ -34,11 +34,14 @@ internal static partial class ReadOnlyCollector
         report.Logs.Add($"[{DateTime.UtcNow:O}] Starting read-only diagnostic collection (v1.4.5-dev).");
 
         CollectSystemIdentity(report);
+        CollectSmbiosType172(report);
+        CollectWindowsDynamicLighting(report);
         CollectAcerServices(report);
         CollectWmiSchema(report);
         CollectHidEndpoints(report);
         CollectReadOnlyHardwareState(report);
         ResolveCapabilities(report);
+        CollectFeatureRegistrySnapshot(report);
 
         report.Logs.Add($"[{DateTime.UtcNow:O}] Read-only collection completed.");
         return report;
@@ -387,6 +390,78 @@ internal static partial class ReadOnlyCollector
         sb.AppendLine("## Capability Resolution");
         foreach (var c in r.Capabilities)
             sb.AppendLine($"- **{c.Feature}**: `{c.Status}` (Confidence: {c.Confidence}, Backend: `{c.Backend}`, Writable: {c.Writable}) — {c.Notes}");
+        sb.AppendLine();
+        sb.AppendLine("## SMBIOS Type 172 & Dynamic Lighting");
+        sb.AppendLine($"- **SMBIOS Type 172 Version**: {r.SmbiosType172Version ?? "Not Present"}");
+        sb.AppendLine($"- **Windows Dynamic Lighting**: {(r.WindowsDynamicLightingEnabled ? "Enabled (Conflict)" : "Disabled")}");
+        foreach (var kv in r.SmbiosType172Features)
+            sb.AppendLine($"  - `{kv.Key}`: `{kv.Value}`");
         return Redactor.Sanitize(sb.ToString());
+    }
+
+    private static void CollectSmbiosType172(DiagnosticReport report)
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT SMBiosData FROM MSSmBios_RawSMBiosTables");
+            foreach (ManagementObject obj in searcher.Get())
+            {
+                if (obj["SMBiosData"] is not byte[] raw || raw.Length < 6) continue;
+                int i = 0;
+                while (i + 4 <= raw.Length)
+                {
+                    byte type = raw[i];
+                    byte len = raw[i + 1];
+                    if (len < 4 || i + len > raw.Length) break;
+                    if (type == 172 && len >= 6)
+                    {
+                        report.SmbiosType172Version = $"{raw[i + 4]}.{raw[i + 5]}";
+                        for (int off = 6; off + 2 < len; off += 3)
+                        {
+                            byte fid = raw[i + off];
+                            ushort val = (ushort)(raw[i + off + 1] | (raw[i + off + 2] << 8));
+                            string label = fid switch
+                            {
+                                0x08 => "0x08 (KeyBoardArea)",
+                                0x0A => "0x0A (KeyBoardColor)",
+                                0x0E => "0x0E (AC_Support/PD)",
+                                0x17 => "0x17 (Keyboard_Type)",
+                                _ => $"0x{fid:X2}"
+                            };
+                            report.SmbiosType172Features[label] = $"0x{val:X4} ({val})";
+                        }
+                        return;
+                    }
+                    int next = i + len;
+                    while (next + 1 < raw.Length && !(raw[next] == 0 && raw[next + 1] == 0)) next++;
+                    i = next + 2;
+                }
+            }
+        }
+        catch (Exception ex) { report.Logs.Add($"SMBIOS Type 172 note: {Redactor.Sanitize(ex.Message)}"); }
+    }
+
+    private static void CollectWindowsDynamicLighting(DiagnosticReport report)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Lighting\Providers", false);
+            if (key != null)
+            {
+                if (key.GetValue("AmbientLightingEnabled") is int v && v == 1) { report.WindowsDynamicLightingEnabled = true; return; }
+                foreach (string sub in key.GetSubKeyNames())
+                {
+                    using var c = key.OpenSubKey(sub, false);
+                    if (c?.GetValue("AmbientLightingEnabled") is int cv && cv == 1) { report.WindowsDynamicLightingEnabled = true; return; }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static void CollectFeatureRegistrySnapshot(DiagnosticReport report)
+    {
+        foreach (var cap in report.Capabilities)
+            report.FeatureRegistrySnapshot.Add($"{cap.Feature}: {cap.Status} ({cap.Backend}, Writable={cap.Writable})");
     }
 }

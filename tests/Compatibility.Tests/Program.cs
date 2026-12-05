@@ -675,6 +675,7 @@ Check(testGraph.InterpolateSpeed(30) >= 10 && testGraph.InterpolateSpeed(40) >= 
       "FanCurveGraph enforces 10% minimum floor during runtime interpolation");
 
 Phn18LightingAndCapabilityChecks.Run(Check);
+Wave4ParityAndGapChecks.Run(Check);
 
 Console.WriteLine($"{passed} compatibility checks passed. All identities, services, sensors and command outcomes were synthetic. No hardware accessed.");
 

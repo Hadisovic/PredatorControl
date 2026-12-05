@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {tabs, restoreTab, sectionTab, canPreviewZones, canShowChassisLogo, formatCapabilityStatus, deviceBrand, powerProfileSummary, groupRgbControls} from '../src/bridge/dashboard.ts'
+import {tabs, restoreTab, sectionTab, visibleSectionsForTab, canPreviewZones, canShowChassisLogo, canShowLightbar, formatCapabilityStatus, deviceBrand, powerProfileSummary, groupRgbControls} from '../src/bridge/dashboard.ts'
 
 test('old tab preferences migrate without dropping keyboard navigation', () => {
   assert.equal(restoreTab('System'), 'Overview')
@@ -11,7 +11,7 @@ test('old tab preferences migrate without dropping keyboard navigation', () => {
 })
 test('every backend section has a deliberate dashboard home', () => {
   for (const id of ['power', 'fans', 'hardware']) assert.equal(sectionTab(id), 'Hardware')
-  for (const id of ['keyboard', 'rgb', 'chassisLogo', 'keyboardProfile']) assert.equal(sectionTab(id), 'Keyboard')
+  for (const id of ['keyboard', 'rgb', 'chassisLogo', 'lightbar', 'keyboardProfile']) assert.equal(sectionTab(id), 'Keyboard')
   for (const id of ['battery', 'display', 'gpu']) assert.equal(sectionTab(id), 'Overview')
   for (const id of ['app', 'compatibility']) assert.equal(sectionTab(id), 'Settings')
   assert.equal(sectionTab('games'), 'Games')
@@ -96,7 +96,31 @@ test('chassis logo controls are gated by backend support and capability statuses
   assert.equal(canShowChassisLogo({supported: false}), false)
   assert.equal(canShowChassisLogo({supported: true}), true)
   assert.match(formatCapabilityStatus('restrictedByPowerState', 'AC required', 'ac-only'), /Restricted by power state.*\[ac-only\]: AC required/)
+  assert.match(formatCapabilityStatus('restrictedByPowerState', 'Charge >= 40%', 'battery-below-40'), /battery below 40%/)
+  assert.match(formatCapabilityStatus('restrictedByPowerState', 'Use 330W AC', 'usb-pd-partial-power'), /USB-C PD partial power/)
   assert.match(formatCapabilityStatus('restrictedByFirmware'), /Restricted by firmware/)
   assert.match(formatCapabilityStatus('temporarilyUnavailable'), /Temporarily unavailable/)
   assert.match(formatCapabilityStatus('notYetVerified'), /Not yet verified/)
+})
+
+test('dynamic Keyboard tab filtering hides unsupported rgb/chassisLogo/lightbar without mutating inputs', () => {
+  const sections = [
+    {id: 'rgb'},
+    {id: 'chassisLogo'},
+    {id: 'lightbar'},
+    {id: 'keyboardProfile'},
+    {id: 'power'},
+  ]
+  const snapshot = JSON.stringify(sections)
+  assert.equal(canShowLightbar({supported: false}), false)
+  assert.equal(canShowLightbar({supported: true}), true)
+  assert.deepEqual(
+    visibleSectionsForTab('Keyboard', sections, {supportsRgb: true, chassisLighting: {supported: true}, lightbar: {supported: false}}).map(s => s.id),
+    ['rgb', 'chassisLogo', 'keyboardProfile']
+  )
+  assert.deepEqual(
+    visibleSectionsForTab('Keyboard', sections, {supportsRgb: false, chassisLighting: {supported: false}, lightbar: {supported: true}}).map(s => s.id),
+    ['lightbar', 'keyboardProfile']
+  )
+  assert.equal(JSON.stringify(sections), snapshot)
 })

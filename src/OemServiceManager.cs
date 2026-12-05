@@ -979,6 +979,47 @@ namespace PredatorControlApp
             return sb.ToString().TrimEnd();
         }
 
+        public static bool SetServiceStartup(string serviceName, string startMode)
+        {
+            if (string.IsNullOrWhiteSpace(serviceName) || startMode is not ("auto" or "demand" or "disabled"))
+                return false;
+            return RunProcess("sc.exe", $"config \"{serviceName}\" start= {startMode}", 5000) == 0;
+        }
+
+        public static bool StopServiceSafe(string serviceName, int timeoutMs = 8000)
+        {
+            if (string.IsNullOrWhiteSpace(serviceName)) return false;
+            try
+            {
+                using var sc = new ServiceController(serviceName);
+                if (sc.Status == ServiceControllerStatus.Stopped) return true;
+                sc.Stop();
+                sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromMilliseconds(timeoutMs));
+                return sc.Status == ServiceControllerStatus.Stopped;
+            }
+            catch
+            {
+                return RunProcess("net.exe", $"stop \"{serviceName}\"", timeoutMs) == 0;
+            }
+        }
+
+        public static bool StartServiceSafe(string serviceName, int timeoutMs = 8000)
+        {
+            if (string.IsNullOrWhiteSpace(serviceName)) return false;
+            try
+            {
+                using var sc = new ServiceController(serviceName);
+                if (sc.Status == ServiceControllerStatus.Running) return true;
+                sc.Start();
+                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromMilliseconds(timeoutMs));
+                return sc.Status == ServiceControllerStatus.Running;
+            }
+            catch
+            {
+                return RunProcess("net.exe", $"start \"{serviceName}\"", timeoutMs) == 0;
+            }
+        }
+
         private static int RunProcess(string exe, string args, int timeoutMs)
         {
             try

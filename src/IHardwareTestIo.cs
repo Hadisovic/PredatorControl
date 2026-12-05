@@ -24,4 +24,5 @@ internal interface IHardwareTestIo
     bool SetGpuMode(int mode);
     bool ManualFanActiveFlag { get => false; set { } }
     IKeyboardFirmware Keyboard { get; }
+    IHidDeviceTransport? HidTransport => null;
 }

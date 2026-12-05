@@ -298,6 +298,11 @@ namespace PredatorControlApp
         private Label? _lblBootSound;
         private PredatorToggle? _switchUsbCharging;
         private Label? _lblUsbCharging;
+        private PredatorDropDown? _cboUsbChargingCutoff;
+        private Label? _lblUsbChargingCutoff;
+        private PredatorToggle? _switchStickyKey;
+        private Label? _lblStickyKey;
+        private Label? _lblCoolBoostNotice;
         private PredatorToggle? _switchAutoCoolBoost;
         private Label? _lblAutoCoolBoost;
         private PredatorDropDown? _cboTurboAction;
@@ -605,64 +610,6 @@ namespace PredatorControlApp
         internal static string[] GetBloatServices(AcerChassisFamily chassis) =>
             chassis == AcerChassisFamily.Unsupported ? Array.Empty<string>() : OemServiceManager.OptimizationCandidates.ToArray();
 
-        private static void RunScmCommand(string exe, string args)
-        {
-            try
-            {
-                using var p = Process.Start(new ProcessStartInfo
-                {
-                    FileName = SecureLaunch.System32(exe),
-                    Arguments = args,
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                });
-                p?.WaitForExit(3000);
-            }
-            catch { }
-        }
-
-        private static void SetServiceStartup(string serviceName, bool disable)
-        {
-            string mode = disable ? "disabled" : "auto";
-            RunScmCommand("sc.exe", $"config \"{serviceName}\" start= {mode}");
-            try
-            {
-                using var reg = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}", true);
-                reg?.SetValue("Start", disable ? 4 : 2, RegistryValueKind.DWord);
-            }
-            catch { }
-        }
-
-        private static void StopServiceSafe(string serviceName)
-        {
-            try
-            {
-                using var sc = new ServiceController(serviceName);
-                if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
-                {
-                    sc.Stop();
-                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(2));
-                }
-            }
-            catch { }
-            RunScmCommand("net.exe", $"stop \"{serviceName}\" /y");
-        }
-
-        private static void StartServiceSafe(string serviceName)
-        {
-            try
-            {
-                using var sc = new ServiceController(serviceName);
-                if (sc.Status != ServiceControllerStatus.Running && sc.Status != ServiceControllerStatus.StartPending)
-                {
-                    sc.Start();
-                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(2));
-                }
-            }
-            catch { }
-            RunScmCommand("net.exe", $"start \"{serviceName}\"");
-        }
-
         private (int installed, int disabled, int running, int stopped) GetBloatwareCounts()
         {
             int installed = 0;
@@ -765,8 +712,8 @@ namespace PredatorControlApp
                     foreach (var svcName in OemServiceManager.OptimizationCandidates)
                     {
                         if (!OemServiceManager.CanManageService(svcName)) continue;
-                        SetServiceStartup(svcName, disable: false);
-                        StartServiceSafe(svcName);
+                        OemServiceManager.SetServiceStartup(svcName, "auto");
+                        OemServiceManager.StartServiceSafe(svcName);
                     }
                 }
                 catch { }

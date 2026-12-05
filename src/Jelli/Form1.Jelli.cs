@@ -71,9 +71,12 @@ public partial class Form1 : IJelliBackend
         var powerControls = new List<JelliControl>();
         foreach (var mode in capabilities.PowerModes)
             powerControls.Add(Button(NitroPowerProfileCoordinator.ControlId(mode.Value), mode.Label, PowerByteToBtn(mode.Value)));
+        var powerRes = capabilities.Resolutions.GetValueOrDefault(HardwareFeature.Power);
         string? powerNotice = capabilities.PowerModeCount == 0
             ? capabilities.Results.GetValueOrDefault(HardwareFeature.Power)?.Evidence ?? capabilities.Explanation
-            : capabilities.PowerPlanNotice;
+            : powerRes?.Status == CapabilityStatus.RestrictedByPowerState
+                ? FormatCapabilityStatusExplanation(powerRes.Status, capabilities.PowerPlanNotice, powerRes.RestrictionCode)
+                : capabilities.PowerPlanNotice;
         if (powerControls.Count > 0)
         {
             powerControls.Add(Select("power.ac", "When plugged in", _cboAcProfile));
@@ -338,6 +341,60 @@ public partial class Form1 : IJelliBackend
 
             sections.Add(new("chassisLogo", "Rear Logo / Chassis Lighting", logoControls.ToArray()));
         }
+
+        if (capabilities.SupportsLightbar)
+        {
+            var lbControls = new List<JelliControl>();
+            _jelliActions["lightbar.mode"] = d =>
+            {
+                int m = d.GetInt32();
+                if (m is < 0 or > 7) throw new ArgumentException("Unsupported lightbar mode.");
+                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
+                var res = _wmi.SetRearLightbar((byte)m, speed, brightness, 0, _lightbarColor);
+                if (!res.Accepted) throw new InvalidOperationException(res.Message);
+            };
+            lbControls.Add(new("lightbar.mode", "Effect", "select", _cboLightbarMode?.SelectedIndex ?? 1, !_lightbarBusy,
+                Choices: new[] { "Off", "Static", "Breathing", "Neon", "Wave", "Shift" }.Select((lbl, idx) => new JelliChoice(lbl, idx)).ToArray()));
+
+            _jelliActions["lightbar.color"] = d =>
+            {
+                var text = d.GetString() ?? "";
+                if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$"))
+                    throw new ArgumentException("Invalid RGB color.");
+                _lightbarColor = ColorTranslator.FromHtml(text);
+                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
+                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
+                var res = _wmi.SetRearLightbar(mode, speed, brightness, 0, _lightbarColor);
+                if (!res.Accepted) throw new InvalidOperationException(res.Message);
+            };
+            lbControls.Add(new("lightbar.color", "Lightbar color", "color", $"#{_lightbarColor.R:X2}{_lightbarColor.G:X2}{_lightbarColor.B:X2}", !_lightbarBusy));
+
+            _jelliActions["lightbar.brightness"] = d =>
+            {
+                int b = d.GetInt32();
+                if (b < 0 || b > 100) throw new ArgumentException("Brightness outside valid range.");
+                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
+                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
+                var res = _wmi.SetRearLightbar(mode, speed, (byte)b, 0, _lightbarColor);
+                if (!res.Accepted) throw new InvalidOperationException(res.Message);
+            };
+            lbControls.Add(new("lightbar.brightness", "Brightness", "range", _lightbarBrightnessSlider?.Value ?? 100, !_lightbarBusy, Min: 0, Max: 100));
+
+            _jelliActions["lightbar.speed"] = d =>
+            {
+                int s = d.GetInt32();
+                if (s < 1 || s > 9) throw new ArgumentException("Speed outside valid range.");
+                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
+                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+                var res = _wmi.SetRearLightbar(mode, (byte)s, brightness, 0, _lightbarColor);
+                if (!res.Accepted) throw new InvalidOperationException(res.Message);
+            };
+            lbControls.Add(new("lightbar.speed", "Effect speed", "range", Math.Clamp(_lightbarSpeedSlider?.Value ?? 1, 1, 9), !_lightbarBusy, Min: 1, Max: 9));
+
+            sections.Add(new("lightbar", "Rear Chassis Lightbar", lbControls.ToArray()));
+        }
         _jelliActions["overlay.mode"] = d => {
             string m = d.GetString() ?? "default";
             OverlayMode mode = m.ToLowerInvariant() switch { "light" => OverlayMode.Light, "full" => OverlayMode.Full, "complete" => OverlayMode.Complete, _ => OverlayMode.Default };
@@ -359,7 +416,13 @@ public partial class Form1 : IJelliBackend
         if (capabilities.SupportsBootSound && _switchBootSound != null)
             hwControls.Add(Toggle("hardware.bootsound", "Startup Animation & Sound", _switchBootSound));
         if (capabilities.SupportsUsbCharging && _switchUsbCharging != null)
+        {
             hwControls.Add(Toggle("hardware.usbcharging", "Power-off USB charging", _switchUsbCharging));
+            if (_cboUsbChargingCutoff != null)
+                hwControls.Add(Select("hardware.usbchargingCutoff", "USB charging cutoff", _cboUsbChargingCutoff));
+        }
+        if (capabilities.CanWrite(HardwareFeature.StickyKey) && _switchStickyKey != null)
+            hwControls.Add(Toggle("hardware.stickykey", "Sticky Key", _switchStickyKey));
 
         // Hardware Key Actions (Image 2)
         if (_cboTurboAction != null)
@@ -440,6 +503,28 @@ public partial class Form1 : IJelliBackend
                 evidence = capabilities.ChassisLighting.Evidence,
                 state = chassisLogoState,
             },
+            featureRegistry = FeatureRegistry.Project(capabilities),
+            windowsDynamicLighting = capabilities.WindowsDynamicLightingEnabled,
+            lightbar = new {
+                supported = capabilities.SupportsLightbar,
+                status = capabilities.Results.GetValueOrDefault(HardwareFeature.Lightbar)?.Status ?? CapabilityStatus.Unsupported,
+                evidence = capabilities.Results.GetValueOrDefault(HardwareFeature.Lightbar)?.Evidence ?? "",
+            },
+            auxFan = new {
+                supported = _wmi.HasAuxFan || capabilities.CanWrite(HardwareFeature.AuxFan),
+                rpm = _auxFanRpm,
+            },
+            coolBoost = new {
+                supported = capabilities.SupportsCoolBoost,
+                requiresAutoFan = true,
+            },
+            muxPendingReboot = new {
+                rebootRequired = capabilities.GpuMuxRebootRequired,
+                pendingMode = capabilities.PendingGpuMode,
+            },
+            usbChargingCutoff = capabilities.SupportsUsbCharging ? (_wmi.GetUsbChargingCutoff() ?? 10) : (int?)null,
+            stickyKey = capabilities.CanWrite(HardwareFeature.StickyKey) ? _wmi.GetStickyKey() : null,
+            throttleReasons = NvmlGpuMonitor.QueryThrottleReasons().Summary,
             doubleClickMs = SystemInformation.DoubleClickTime,
             gameSyncStatus = _lblGameSyncStatus?.Text ?? "",
             batteryNotice = GetBatteryNotice(),

@@ -244,7 +244,13 @@ namespace PredatorControlApp
             if (_isClosing || IsDisposed || !IsHandleCreated) return;
             if (e.Mode == PowerModes.Suspend)
             {
+                _wmi.PrepareForSuspend();
                 _wmi.InvalidateCompatibility();
+                return;
+            }
+            if (e.Mode == PowerModes.StatusChange)
+            {
+                _wmi.RequestCompatibilityRefresh();
                 return;
             }
             if (e.Mode != PowerModes.Resume) return;
@@ -270,6 +276,7 @@ namespace PredatorControlApp
 
                 // Re-identify interfaces before replaying any supported application state.
                 await _wmi.RefreshCompatibilityAsync();
+                _wmi.RecoverAfterResume();
                 await Task.Delay(2000);
                 if (_isClosing || IsDisposed) return;
 

@@ -9,7 +9,8 @@ internal static class GuidedPhn18TestRunner
     public static int Run(string outDir)
     {
         Console.WriteLine("============================================================");
-        Console.WriteLine("GUIDED PHN18-71 HARDWARE LIGHTING VERIFICATION (--guided-test)");
+        Console.WriteLine("GUIDED HARDWARE LIGHTING VERIFICATION (--guided-test)");
+        Console.WriteLine("Supported targets: PHN18-71 (Keyboard + Rear Logo), PHN16-71, PHN16-72");
         Console.WriteLine("WARNING: This mode sends WMI lighting commands to root\\WMI.");
         Console.WriteLine("Type exact 'YES' to proceed, or anything else to abort:");
         Console.Write("> ");

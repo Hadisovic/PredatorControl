@@ -10,7 +10,7 @@ export function restoreTab(saved: string | null): DashboardTab {
 
 export function sectionTab(id: string): DashboardTab {
   if (['power', 'fans', 'hardware'].includes(id)) return 'Hardware'
-  if (['rgb', 'keyboard', 'chassisLogo', 'keyboardProfile'].includes(id)) return 'Keyboard'
+  if (['rgb', 'keyboard', 'chassisLogo', 'lightbar', 'keyboardProfile'].includes(id)) return 'Keyboard'
   if (id === 'games') return 'Games'
   if (['app', 'compatibility'].includes(id)) return 'Settings'
   return 'Overview'
@@ -20,11 +20,34 @@ export function canShowChassisLogo(chassisLighting?: {supported?: boolean} | nul
   return chassisLighting?.supported === true
 }
 
+export function canShowLightbar(lightbar?: {supported?: boolean} | null): boolean {
+  return lightbar?.supported === true
+}
+
+export function visibleSectionsForTab<T extends {id: string}>(
+  tab: DashboardTab,
+  sections: T[],
+  capabilities?: { supportsRgb?: boolean; chassisLighting?: {supported?: boolean} | null; lightbar?: {supported?: boolean} | null }
+): T[] {
+  return sections
+    .filter(s => sectionTab(s.id) === tab)
+    .filter(s => s.id !== 'rgb' || capabilities?.supportsRgb === true)
+    .filter(s => s.id !== 'chassisLogo' || canShowChassisLogo(capabilities?.chassisLighting))
+    .filter(s => s.id !== 'lightbar' || canShowLightbar(capabilities?.lightbar))
+}
+
 export function formatCapabilityStatus(status?: string, evidence?: string | null, restrictionCode?: string | null): string {
+  const powerPrefix = restrictionCode === 'battery-below-40'
+    ? 'Restricted by power state: battery below 40% (connect AC power or charge above 40%)'
+    : restrictionCode === 'usb-pd-partial-power'
+      ? 'Restricted by power state: USB-C PD partial power (connect full-wattage AC adapter)'
+      : restrictionCode === 'on-battery'
+        ? 'Restricted by power state: unavailable on battery (connect AC power)'
+        : 'Restricted by power state (connect AC power or change power mode)'
   const prefix = status === 'supported'
     ? 'Supported'
     : status === 'restrictedByPowerState'
-      ? 'Restricted by power state (connect AC power or change power mode)'
+      ? powerPrefix
       : status === 'restrictedByFirmware'
         ? 'Restricted by firmware / BIOS settings'
         : status === 'temporarilyUnavailable' || status === 'unavailable'

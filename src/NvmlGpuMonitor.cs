@@ -71,6 +71,9 @@ namespace PredatorControlApp
         [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetMemoryInfo")]
         private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
 
+        [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetCurrentClocksThrottleReasons")]
+        private static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr device, out ulong clocksThrottleReasons);
+
         private static readonly object _lock = new();
         private static bool _initialized;
         private static IntPtr _library;
@@ -199,6 +202,38 @@ namespace PredatorControlApp
             _initialized = false;
             _deviceHandle = IntPtr.Zero;
             _retryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+        }
+
+        public static (ulong? Mask, string Summary) QueryThrottleReasons()
+        {
+            if (!IsAvailable) return (null, "unavailable");
+            lock (_lock)
+            {
+                if (!_initialized || _deviceHandle == IntPtr.Zero) return (null, "unavailable");
+                try
+                {
+                    int rc = nvmlDeviceGetCurrentClocksThrottleReasons(_deviceHandle, out ulong reasons);
+                    if (rc != 0)
+                    {
+                        if (NeedsReconnect(rc)) ReconnectLater();
+                        return (null, "unavailable");
+                    }
+                    if (reasons == 0) return (0UL, "None");
+                    var flags = new List<string>();
+                    if ((reasons & 0x0001UL) != 0) flags.Add("GpuIdle");
+                    if ((reasons & 0x0002UL) != 0) flags.Add("ApplicationsClocksSetting");
+                    if ((reasons & 0x0004UL) != 0) flags.Add("SwPowerCap");
+                    if ((reasons & 0x0008UL) != 0) flags.Add("HwSlowdown");
+                    if ((reasons & 0x0020UL) != 0) flags.Add("SwThermalSlowdown");
+                    if ((reasons & 0x0040UL) != 0) flags.Add("HwThermalSlowdown");
+                    if ((reasons & 0x0080UL) != 0) flags.Add("HwPowerBrakeSlowdown");
+                    return (reasons, flags.Count > 0 ? string.Join(", ", flags) : $"0x{reasons:X}");
+                }
+                catch
+                {
+                    return (null, "unavailable");
+                }
+            }
         }
 
         public static void Shutdown()

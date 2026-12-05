@@ -277,6 +277,7 @@ public partial class WmiController
             else if (!VerifiedAcerProtocol.ReviewedService(services["AASSvc"])) warnings.Add("Installed OEM service fingerprint is outside the reviewed protocol catalog. Only independent verified model bindings remain available.");
             else if (protocols.Count == 0) warnings.Add("Reviewed OEM service is installed, but valid capability readbacks are unavailable. Authentication, encryption or service recovery may be required; no protocol-family writes are authorized.");
         }
+        var smbios172 = CachedSmbiosType172.Value;
         _discovery = new()
         {
             Identity = identity, Methods = methods, WmiClass = _discoveredClassName ?? "",
@@ -294,6 +295,9 @@ public partial class WmiController
             PredatorDirectOperationModeReadable = predatorDirectMode.HasValue,
             PredatorOperationModes = predatorModes,
             Services = services, GpuModeMask = mux, Protocols = protocols, DetectedKeyboard = detectedKeyboard,
+            SmbiosType172Version = smbios172.Version,
+            SmbiosType172Features = smbios172.Features,
+            WindowsDynamicLightingEnabled = WindowsDynamicLightingDetector.IsEnabled(),
             Warnings = warnings.AsReadOnly()
         };
         return DeviceProfileResolver.Resolve(_discovery);
@@ -424,8 +428,11 @@ public partial class WmiController
                 HardwareWriteGate.InScope(HardwareFeature.FanManual, "acer-wmi-fans") || HardwareWriteGate.InScope(HardwareFeature.CoolBoost, "acer-wmi-coolboost"),
             "SetGamingFanSpeed" => HardwareWriteGate.InScope(HardwareFeature.FanManual, "acer-wmi-fans") || HardwareWriteGate.InScope(HardwareFeature.AuxFan, "acer-wmi-aux"),
             "SetGamingRgbKb" => HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-wmi-rgb") ||
+                HardwareWriteGate.InScope(HardwareFeature.Lightbar, "acer-wmi-lightbar") ||
                 (HardwareWriteGate.InScope(HardwareFeature.WinKey, "acer-wmi-winkey") &&
                  input is 0xFC00000000000003UL or 0xF900000000000303UL),
+            "SetGamingLED" => HardwareWriteGate.InScope(HardwareFeature.Lightbar, "acer-wmi-lightbar") &&
+                input == 0xFFF5000000000010UL,
             "SetGamingLEDColor" => HardwareWriteGate.InScope(HardwareFeature.ChassisLogo, "acer-wmi-eclogo") &&
                 (input & 0xFFUL) == 0x01UL &&
                 ((input >> 32) & 0xFFUL) <= 100UL &&

@@ -183,7 +183,13 @@ public partial class Form1
         string prefix = status switch
         {
             CapabilityStatus.Supported => "Supported",
-            CapabilityStatus.RestrictedByPowerState => "Restricted by power state (connect AC power or change power mode)",
+            CapabilityStatus.RestrictedByPowerState => restrictionCode switch
+            {
+                "battery-below-40" => "Restricted by power state: battery below 40% (connect AC power or charge above 40%)",
+                "usb-pd-partial-power" => "Restricted by power state: USB-C PD partial power (connect full-wattage AC adapter)",
+                "on-battery" => "Restricted by power state: unavailable on battery (connect AC power)",
+                _ => "Restricted by power state (connect AC power or change power mode)"
+            },
             CapabilityStatus.RestrictedByFirmware => "Restricted by firmware / BIOS settings",
             CapabilityStatus.TemporarilyUnavailable => "Temporarily unavailable (required service or interface offline)",
             CapabilityStatus.NotYetVerified => "Not yet verified on this hardware",
@@ -211,11 +217,17 @@ public partial class Form1
         for (int effect = 0; effect < rgbTray.Length; effect++)
             if (rgbTray[effect] != null) rgbTray[effect].Visible = keyboardUi.AllowsEffect(effect);
         if (_trayCoolBoost != null) _trayCoolBoost.Visible = _trayCoolBoost.Enabled = caps.SupportsCoolBoost;
+        var registryByFeature = FeatureRegistry.Project(caps)
+            .Where(d => d.Feature.HasValue)
+            .ToDictionary(d => d.Feature!.Value);
         void Set(Control? c, HardwareFeature f)
         {
             if (c == null) return;
             c.Enabled = caps.CanWrite(f);
-            _compatibilityTip.SetToolTip(c, caps.Results.GetValueOrDefault(f)?.Evidence ?? caps.Explanation);
+            string tip = registryByFeature.TryGetValue(f, out var desc)
+                ? FormatCapabilityStatusExplanation(desc.Status, desc.Explanation, desc.RestrictionCode)
+                : (caps.Results.GetValueOrDefault(f)?.Evidence ?? caps.Explanation);
+            _compatibilityTip.SetToolTip(c, tip);
         }
         Set(_btnAutoFan, HardwareFeature.FanAuto); Set(_btnMaxFan, HardwareFeature.FanMax);
         Set(_btnCustomFan, HardwareFeature.FanManual); Set(_btnFixedSpeed, HardwareFeature.FanManual);
@@ -230,6 +242,20 @@ public partial class Form1
         Set(_switchBatteryLimit, HardwareFeature.BatteryLimit);
         Set(_switchCoolBoost, HardwareFeature.CoolBoost); Set(_switchLcdOverdrive, HardwareFeature.LcdOverdrive);
         Set(_switchBootSound, HardwareFeature.BootSound); Set(_switchUsbCharging, HardwareFeature.UsbCharging);
+        Set(_cboUsbChargingCutoff, HardwareFeature.UsbCharging);
+        Set(_switchStickyKey, HardwareFeature.StickyKey);
+        if (_lblGpuRestartNotice != null && caps.GpuMuxRebootRequired && caps.PendingGpuMode.HasValue)
+        {
+            string pendingName = caps.PendingGpuMode.Value switch
+            {
+                AcerAgentClient.GPU_MODE_OPTIMUS => "Optimus / Hybrid",
+                AcerAgentClient.GPU_MODE_DISCRETE => "Discrete GPU Only",
+                AcerAgentClient.GPU_MODE_AUTO => "Automatic Select",
+                _ => $"Mode {caps.PendingGpuMode.Value}"
+            };
+            _lblGpuRestartNotice.Text = $"Pending restart: {pendingName} will be active on next boot";
+            _lblGpuRestartNotice.ForeColor = Color.FromArgb(255, 180, 50);
+        }
         _gpuCapability = caps.GpuModeMask;
         foreach (var (button, tray, bit) in new[] { (_btnGpuOptimus, _trayGpuOptimus, 1), (_btnGpuDiscrete, _trayGpuDiscrete, 2), (_btnGpuAuto, _trayGpuAuto, 4) })
         {
@@ -242,7 +268,17 @@ public partial class Form1
         if (_trayFanCustom != null) _trayFanCustom.Enabled = caps.CanWrite(HardwareFeature.FanManual);
         if (_trayBatteryMenu != null) _trayBatteryMenu.Enabled = caps.SupportsBatteryControl;
         if (_lblPowerStatus != null && caps.PowerModeCount == 0) _lblPowerStatus.Text = "N/A · see compatibility report";
-        if (_lblPowerPlanNotice != null) _lblPowerPlanNotice.Text = caps.PowerPlanNotice ?? "";
+        if (_lblPowerPlanNotice != null)
+        {
+            var powerRes = caps.Resolutions.GetValueOrDefault(HardwareFeature.Power);
+            var (_, throttleSummary) = NvmlGpuMonitor.QueryThrottleReasons();
+            string baseNotice = powerRes?.Status == CapabilityStatus.RestrictedByPowerState
+                ? FormatCapabilityStatusExplanation(powerRes.Status, caps.PowerPlanNotice, powerRes.RestrictionCode)
+                : (caps.PowerPlanNotice ?? "");
+            if (!string.IsNullOrWhiteSpace(throttleSummary) && throttleSummary != "None")
+                baseNotice = string.IsNullOrWhiteSpace(baseNotice) ? $"GPU Throttle: {throttleSummary}" : $"{baseNotice} · GPU Throttle: {throttleSummary}";
+            _lblPowerPlanNotice.Text = baseNotice;
+        }
         if (_lblFanStatus != null && !caps.CanWrite(HardwareFeature.FanAuto)) _lblFanStatus.Text = "N/A · firmware controls cooling";
         _cboAcProfile.Enabled = _cboBatteryProfile.Enabled = caps.PowerModeCount > 0;
         var current = caps.ActivePowerMode is byte activeMode

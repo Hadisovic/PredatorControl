@@ -9,8 +9,12 @@ internal sealed class DiagnosticReport
     public List<ServiceProbeInfo> AcerServices { get; init; } = [];
     public List<WmiClassSchemaInfo> WmiClasses { get; init; } = [];
     public List<HidEndpointInfo> HidLightingEndpoints { get; init; } = [];
+    public string? SmbiosType172Version { get; set; }
+    public Dictionary<string, string> SmbiosType172Features { get; init; } = new();
+    public bool WindowsDynamicLightingEnabled { get; set; }
     public Dictionary<string, object?> ReadOnlyState { get; init; } = new();
     public List<CapabilityResolutionInfo> Capabilities { get; init; } = [];
+    public List<string> FeatureRegistrySnapshot { get; init; } = [];
     public List<string> Logs { get; init; } = [];
 }
 

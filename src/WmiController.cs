@@ -1,13 +1,13 @@
 // ====================================================================================================
-// PREDATOR CONTROL · HARDWARE EC & ACPI WMI DRIVER BRIDGE
+// PREDATOR CONTROL Â· HARDWARE EC & ACPI WMI DRIVER BRIDGE
 // File: src/WmiController.cs
 //
-// 📖 C++ / SYSTEMS DEVELOPER ROSETTA STONE:
+// ðŸ“– C++ / SYSTEMS DEVELOPER ROSETTA STONE:
 // - C++ Equivalent : A native Windows Kernel/Driver bridge (similar to a Win32 COM WMI client / IOCTL).
 // - Subsystem Role : Communicates directly with the Acer Embedded Controller (EC) and BIOS firmware.
 // - Hardware Bus   : ACPI WMI (`root\wmi` -> `AcerGamingFunction`) and low-level Named Pipes.
 //
-// 🔄 C# -> C++ TYPE TRANSLATION REFERENCE:
+// ðŸ”„ C# -> C++ TYPE TRANSLATION REFERENCE:
 // - IntPtr                           => void* or Win32 HANDLE / HWND
 // - byte[]                           => uint8_t[] (flat memory buffer)
 // - Span<T> / ReadOnlySpan<T>        => std::span<T> (pointer + size, zero-copy stack/heap view)
@@ -41,7 +41,7 @@ namespace PredatorControlApp
         private readonly object _lock = new();
         private bool _disposed;
 
-        // Consecutive failure tracking — only evict cache after 2+ failures in a row
+        // Consecutive failure tracking â€” only evict cache after 2+ failures in a row
         private int _consecutiveFailures = 0;
         private const int MaxFailuresBeforeEviction = 2;
         // Pre-warm flag: avoids blocking hot path while cache is being rebuilt
@@ -287,13 +287,18 @@ namespace PredatorControlApp
             payload.Length == 16 && payload[0] <= 7 && (payload[0] == 0 ? payload[1] <= 9 : payload[1] is >= 1 and <= 9) && payload[2] <= 100,
             () => Acknowledged(SendLedCommandRaw(payload))).Accepted;
 
-        private static readonly Lazy<(byte Major, byte Minor)?> CachedSmbiosType172 = new(ReadSmbiosType172Version);
+        internal sealed record SmbiosType172Info((byte Major, byte Minor)? Version, IReadOnlyDictionary<byte, ushort> Features);
 
-        private static (byte Major, byte Minor)? ReadSmbiosType172Version()
+        private static readonly Lazy<SmbiosType172Info> CachedSmbiosType172 = new(ReadSmbiosType172Data);
+
+        private static (byte Major, byte Minor)? ReadSmbiosType172Version() => CachedSmbiosType172.Value.Version;
+
+        private static SmbiosType172Info ReadSmbiosType172Data()
         {
+            var features = new Dictionary<byte, ushort>();
             try
             {
-                using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\WMI"), new ObjectQuery("SELECT SmbiosMajorVersion, SmbiosMinorVersion, SMBiosData FROM MSSmBios_RawSMBiosTables"),
+                using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\WMI"), new ObjectQuery("SELECT SMBiosData FROM MSSmBios_RawSMBiosTables"),
                     new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(2) });
                 using var objects = searcher.Get();
                 foreach (ManagementObject obj in objects)
@@ -309,19 +314,26 @@ namespace PredatorControlApp
                                 byte length = raw[i + 1];
                                 if (length < 4 || i + length > raw.Length) break;
                                 if (type == 172 && length >= 6)
-                                    return (raw[i + 4], raw[i + 5]);
+                                {
+                                    var version = (raw[i + 4], raw[i + 5]);
+                                    for (int offset = 6; offset + 2 < length; offset += 3)
+                                    {
+                                        byte featureId = raw[i + offset];
+                                        ushort value = (ushort)(raw[i + offset + 1] | (raw[i + offset + 2] << 8));
+                                        features[featureId] = value;
+                                    }
+                                    return new(version, new System.Collections.ObjectModel.ReadOnlyDictionary<byte, ushort>(features));
+                                }
                                 int next = i + length;
                                 while (next + 1 < raw.Length && !(raw[next] == 0 && raw[next + 1] == 0)) next++;
                                 i = next + 2;
                             }
                         }
-                        if (obj["SmbiosMajorVersion"] != null && obj["SmbiosMinorVersion"] != null)
-                            return (Convert.ToByte(obj["SmbiosMajorVersion"]), Convert.ToByte(obj["SmbiosMinorVersion"]));
                     }
                 }
             }
             catch { }
-            return null;
+            return new(null, new System.Collections.ObjectModel.ReadOnlyDictionary<byte, ushort>(features));
         }
 
         internal static int ResolveSetGamingLedPayloadLength((byte Major, byte Minor)? smbios172, bool is2024PlusChassis)
@@ -365,9 +377,11 @@ namespace PredatorControlApp
 
         private bool SendGamingLedZoneMask(Color[] zones)
         {
-            if (_testIo == null && _discovery?.Methods.Contains("SetGamingLED") != true)
+            if (_discovery != null && !_discovery.Methods.Contains("SetGamingLED"))
                 return true; // Older chassis without SetGamingLED WMI method
-            var smbios172 = _testIo != null ? _discovery?.SmbiosType172Version : (_discovery?.SmbiosType172Version ?? CachedSmbiosType172.Value);
+            if (_testIo == null && _discovery == null)
+                return true;
+            var smbios172 = _testIo != null ? _discovery?.SmbiosType172Version : (_discovery?.SmbiosType172Version ?? CachedSmbiosType172.Value.Version);
             var catalogEntry = DynamicDeviceProfileCatalog.TryGetModel(Capabilities.Identity.NormalizedModel);
             bool is2024Plus = catalogEntry?.Is2024PlusChassis == true || Capabilities.SupportsEcLogo;
             int len = ResolveSetGamingLedPayloadLength(smbios172, is2024Plus);
@@ -381,7 +395,11 @@ namespace PredatorControlApp
                     mask |= (byte)(1 << z);
             }
             payload[5] = mask;
-            return Write(HardwareFeature.Rgb, true, () => Acknowledged(SendGamingLedRaw(payload))).Accepted;
+            bool ok = Write(HardwareFeature.Rgb, true, () => Acknowledged(SendGamingLedRaw(payload))).Accepted;
+            bool strictSetGamingLed = is2024Plus || (smbios172 is var (maj, min) && (maj > 2 || (maj == 2 && min >= 86)));
+            // On legacy pre-2.86 BIOSes where SetGamingLED is present in MOF but unsupported for KB masking,
+            // do not abort Steps 2 & 3 if Step 1 fails.
+            return ok || !strictSetGamingLed;
         }
 
 
@@ -469,6 +487,17 @@ namespace PredatorControlApp
             var result = Write(HardwareFeature.CoolBoost, true, () =>
             {
                 string backend = Capabilities.Results[HardwareFeature.CoolBoost].Backend;
+                if (backend == VerifiedAcerProtocol.CoolBoostBackend)
+                {
+                    if (_manualFanSession)
+                        return new("failed", "CoolBoost is restricted to Auto fan mode.", "auto-fan-required", HardwareFeature.CoolBoost);
+                    if (_testIo != null)
+                        return Acknowledged(_testIo.SendWmi("COOL_BOOST", enable ? 1UL : 0UL).success);
+                    bool coolOk = AcerAgentClient.SetDeviceDataAsync("COOL_BOOST", new { mode = enable ? 1 : 0 }).GetAwaiter().GetResult();
+                    return coolOk
+                        ? new("confirmed", "CoolBoost updated via PredatorSense AASSvc.")
+                        : new("failed", "PredatorSense AASSvc COOL_BOOST command failed.");
+                }
                 if (backend is not (NitroSense3Protocol.Backend or "nitrosense3-apge"))
                     return new("failed", "No verified CoolBoost implementation.");
                 ulong? Exchange(ushort cmd, ulong input, bool wide) => _testIo != null
@@ -483,6 +512,23 @@ namespace PredatorControlApp
             });
             if (result.Confirmed) _coolBoost = enable;
             return result.Confirmed;
+        }
+
+        public bool PrepareForSuspend()
+        {
+            bool wasManual = _manualFanSession;
+            if (wasManual && Capabilities.CanWrite(HardwareFeature.FanAuto))
+            {
+                SetFanBehavior(1);
+            }
+            InvalidateCache();
+            return wasManual;
+        }
+
+        public void RecoverAfterResume()
+        {
+            InvalidateCache();
+            if (_testIo == null) RequestCompatibilityRefresh();
         }
 
 
@@ -1197,6 +1243,130 @@ namespace PredatorControlApp
 
         #endregion
 
+        #region EC Rear Lightbar (0x10) & NitroSense 3 Group Color
+
+        public bool SupportsLightbar => Capabilities.SupportsLightbar;
+
+        public HardwareOperationResult SetRearLightbar(byte mode, byte speed, byte brightness, byte direction, Color color, byte zoneGroup = 1, int ledCount = 4)
+        {
+            bool valid = mode <= 7 && speed <= 9 && brightness <= 100 && direction <= 1 && zoneGroup is 1 or 2 or 4 or 8 && ledCount is >= 1 and <= 8;
+            return Write(HardwareFeature.Lightbar, valid, () =>
+            {
+                var smbios172 = _testIo != null ? _discovery?.SmbiosType172Version : (_discovery?.SmbiosType172Version ?? CachedSmbiosType172.Value.Version);
+                bool is2024Plus = DynamicDeviceProfileCatalog.TryGetModel(Capabilities.Identity.NormalizedModel)?.Is2024PlusChassis == true || Capabilities.SupportsEcLogo;
+                if (smbios172 is var (maj, min) && (maj < 2 || (maj == 2 && min < 86)) && !is2024Plus)
+                {
+                    if (!SendCommand("SetGamingLED", 0xFFF5000000000010UL).success)
+                        return new("failed", "EC Lightbar SetGamingLED scalar command failed.", "wmi-command-rejected", HardwareFeature.Lightbar);
+                }
+                else
+                {
+                    int len = ResolveSetGamingLedPayloadLength(smbios172, is2024Plus);
+                    byte[] ledPayload = new byte[len];
+                    ledPayload[0] = 0x10;
+                    int zoneIdx = zoneGroup switch { 1 => 0, 2 => 1, 4 => 2, _ => 3 };
+                    if (len == 12)
+                    {
+                        for (int i = 6; i <= 9; i++) ledPayload[i] = 0xFF;
+                        byte mask = 0;
+                        for (int i = 0; i < Math.Min(ledCount, 4); i++) mask |= (byte)(1 << (2 * i));
+                        ledPayload[6 + zoneIdx] = mask;
+                    }
+                    else
+                    {
+                        for (int i = 6; i <= 13; i++) ledPayload[i] = 0xFF;
+                        ushort mask = 0;
+                        for (int i = 0; i < Math.Min(ledCount, 8); i++) mask |= (ushort)(1 << (2 * i));
+                        ledPayload[6 + zoneIdx * 2] = (byte)(mask & 0xFF);
+                        ledPayload[7 + zoneIdx * 2] = (byte)((mask >> 8) & 0xFF);
+                    }
+                    if (!SendLightbarLedRaw(ledPayload))
+                        return new("failed", "EC Lightbar SetGamingLED(0x10) failed.", "wmi-command-rejected", HardwareFeature.Lightbar);
+                }
+
+                byte[] blPayload = new byte[16];
+                blPayload[0] = mode;
+                blPayload[1] = mode == 0 ? (byte)0 : Math.Clamp(speed, (byte)1, (byte)9);
+                blPayload[2] = brightness;
+                blPayload[4] = (byte)(mode == 0 ? 0 : direction + 1);
+                blPayload[5] = color.R;
+                blPayload[6] = color.G;
+                blPayload[7] = color.B;
+                blPayload[8] = 0x03;
+                blPayload[9] = 0x02; // Lightbar target
+                if (!SendLightbarBacklightRaw(blPayload))
+                    return new("failed", "EC Lightbar SetGamingKBBacklight(target=2) failed.", "wmi-command-rejected", HardwareFeature.Lightbar);
+
+                if (mode == 0)
+                {
+                    if (_testIo == null) Thread.Sleep(30);
+                    for (int k = 1; k <= ledCount; k++)
+                    {
+                        ulong ledInput = (1UL << (39 + k)) | ((ulong)color.B << 8) | ((ulong)color.G << 16) | ((ulong)color.R << 24) | ((ulong)zoneGroup << 32);
+                        if (!SendCommand("SetGamingRgbKb", ledInput).success)
+                            return new("failed", $"EC Lightbar SetGamingRgbKb failed at LED {k}.", "wmi-command-rejected", HardwareFeature.Lightbar);
+                        if (_testIo == null) Thread.Sleep(30);
+                    }
+                }
+
+                return Acknowledged(true);
+            });
+        }
+
+        private bool SendLightbarLedRaw(byte[] payload)
+        {
+            if (_disposed || payload.Length is not (12 or 16) || payload[0] != 0x10) return false;
+            if (!HardwareWriteGate.InScope(HardwareFeature.Lightbar, "acer-wmi-lightbar")) return false;
+            if (_testIo != null) return _testIo.SendGamingLed(payload);
+            lock (_lock)
+            {
+                try
+                {
+                    var obj = GetWmiObject();
+                    if (obj == null) return false;
+                    using var inParams = obj.GetMethodParameters("SetGamingLED");
+                    inParams["gmInput"] = payload;
+                    using var outParams = obj.InvokeMethod("SetGamingLED", inParams, new InvokeMethodOptions { Timeout = TimeSpan.FromSeconds(2) });
+                    return outParams?["gmOutput"] != null && (Convert.ToUInt64(outParams["gmOutput"]) & 0xFF) == 0;
+                }
+                catch { InvalidateCache(); return false; }
+            }
+        }
+
+        private bool SendLightbarBacklightRaw(byte[] payload)
+        {
+            if (_disposed || payload.Length != 16 || payload[9] != 0x02) return false;
+            if (!HardwareWriteGate.InScope(HardwareFeature.Lightbar, "acer-wmi-lightbar")) return false;
+            if (_testIo != null) return _testIo.SendLighting(payload);
+            lock (_lock)
+            {
+                try
+                {
+                    var obj = GetWmiObject();
+                    if (obj == null) return false;
+                    using var inParams = obj.GetMethodParameters("SetGamingKBBacklight");
+                    inParams["gmInput"] = payload;
+                    using var outParams = obj.InvokeMethod("SetGamingKBBacklight", inParams, new InvokeMethodOptions { Timeout = TimeSpan.FromSeconds(2) });
+                    return outParams?["gmOutput"] != null && (Convert.ToUInt64(outParams["gmOutput"]) & 0xFF) == 0;
+                }
+                catch { InvalidateCache(); return false; }
+            }
+        }
+
+        public HardwareOperationResult SetNitroGroupColor(byte groupIndex, Color color) => Write(HardwareFeature.Rgb, groupIndex <= 3, () =>
+        {
+            ulong packed = NitroSense3Protocol.PackGroupColor(groupIndex, color.R, color.G, color.B);
+            if (_testIo != null)
+            {
+                ulong? testReply = _testIo.SendNitroSense(NitroSense3Protocol.CmdGamingLedGroupColorSet, packed, true);
+                return Acknowledged(testReply.HasValue && (testReply.Value & 0xFF) == 0);
+            }
+            ulong? reply = NitroSense3Protocol.Exchange(NitroSense3Protocol.CmdGamingLedGroupColorSet, packed, true).GetAwaiter().GetResult();
+            return Acknowledged(reply.HasValue && (reply.Value & 0xFF) == 0);
+        });
+
+        #endregion
+
 
         #endregion
 
@@ -1323,6 +1493,8 @@ namespace PredatorControlApp
         /// [HARDWARE I/O]: Dual-dispatches to Acer OEM Agent Service and ACPI Feature ID 0x02
         /// [EFFECT]      : Writes MUX mode into BIOS NVRAM (takes effect after system reboot)
         /// </summary>
+        private int? _pendingGpuMode;
+
         public Task<bool> SetGpuModeAsync(int mode)
         {
             var result = Write(HardwareFeature.GpuMux, mode is >= 0 and <= 2 && (Capabilities.GpuModeMask & (1 << mode)) != 0, () =>
@@ -1330,14 +1502,27 @@ namespace PredatorControlApp
                 if (Capabilities.Results[HardwareFeature.GpuMux].Backend == "acer-wmi-mux")
                 {
                     ulong gmInput = ((ulong)(mode + 1) << 8) | 0x02UL;
-                    return SendCommand("SetGamingMiscSetting", gmInput).success
-                        ? new("unverified", "GPU mode written to ACPI WMI (subfunction 0x02); restart Windows to apply.")
-                        : new("failed", "GPU mode WMI request rejected.");
+                    if (!SendCommand("SetGamingMiscSetting", gmInput).success)
+                        return new("failed", "GPU mode WMI request rejected.");
+                    _pendingGpuMode = mode;
+                    lock (_probeLock)
+                        if (_cachedCapabilities != null) _cachedCapabilities = _cachedCapabilities with { PendingGpuMode = mode, GpuMuxRebootRequired = true };
+                    return new("unverified", "GPU mode written to ACPI WMI (subfunction 0x02); restart Windows to apply.", "pending-reboot", HardwareFeature.GpuMux);
                 }
-                if (_testIo != null) return _testIo.SetGpuMode(mode) ? new("unverified", "GPU mode set.") : new("failed", "GPU mode rejected.");
+                if (_testIo != null)
+                {
+                    if (!_testIo.SetGpuMode(mode)) return new("failed", "GPU mode rejected.");
+                    _pendingGpuMode = mode;
+                    lock (_probeLock)
+                        if (_cachedCapabilities != null) _cachedCapabilities = _cachedCapabilities with { PendingGpuMode = mode, GpuMuxRebootRequired = true };
+                    return new("unverified", "GPU mode set; restart Windows to apply.", "pending-reboot", HardwareFeature.GpuMux);
+                }
                 bool agentOk = AcerAgentClient.SetGpuModeAsync(mode).GetAwaiter().GetResult();
                 if (!agentOk) return new("failed", "GPU mode request failed. No alternate firmware command was sent.");
-                return new("unverified", "GPU mode request acknowledged; active state can only be verified after the operator restarts Windows.");
+                _pendingGpuMode = mode;
+                lock (_probeLock)
+                    if (_cachedCapabilities != null) _cachedCapabilities = _cachedCapabilities with { PendingGpuMode = mode, GpuMuxRebootRequired = true };
+                return new("unverified", "GPU mode request acknowledged; restart Windows to apply.", "pending-reboot", HardwareFeature.GpuMux);
             });
             return Task.FromResult(result.Accepted);
         }
@@ -1345,7 +1530,7 @@ namespace PredatorControlApp
 
         /// <summary>
         /// [TRIGGER]     : User toggles LCD Overdrive (3ms response time)
-        /// [HARDWARE I/O]: Calls SetGamingMiscSetting with Feature ID 0x10 and state bit
+        /// [HARDWARE I/O]: Single-transport dispatch via AASSvc LCD_OVERDRIVE or SetGamingProfile(0x10)
         /// [EFFECT]      : Embedded Controller sets panel overdrive voltage to eliminate ghosting
         /// </summary>
         public bool SetLcdOverdrive(bool enable) => Write(HardwareFeature.LcdOverdrive, true, () =>
@@ -1354,15 +1539,37 @@ namespace PredatorControlApp
             if (_testIo != null)
                 return Acknowledged(SendCommand("SetGamingProfile", payload).success);
 
-            bool agentOk = false;
-            try { agentOk = AcerAgentClient.SetLcdOverdriveAsync(enable).GetAwaiter().GetResult(); } catch { }
-            bool wmiOk = SendCommand("SetGamingProfile", payload).success;
-            return Acknowledged(agentOk || wmiOk);
+            if (Capabilities.Services.TryGetValue("AASSvc", out var aas) && aas is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true } &&
+                VerifiedAcerProtocol.ReviewedService(aas))
+            {
+                bool agentOk = false;
+                try { agentOk = AcerAgentClient.SetLcdOverdriveAsync(enable).GetAwaiter().GetResult(); } catch { }
+                if (!agentOk) return new("failed", "AASSvc LCD_OVERDRIVE command failed.");
+                bool? readback = ReadLcdOverdrive();
+                return readback == enable
+                    ? new("confirmed", "LCD Overdrive state confirmed by hardware.")
+                    : new("unverified", "Command acknowledged; firmware state readback is unavailable.");
+            }
+
+            return Acknowledged(SendCommand("SetGamingProfile", payload).success);
         }).Accepted;
 
         public bool? ReadLcdOverdrive()
         {
             if (_testIo != null) return null;
+            if (Capabilities.Services.TryGetValue("AASSvc", out var aas) && aas is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true } &&
+                VerifiedAcerProtocol.ReviewedService(aas))
+            {
+                try
+                {
+                    var task = AcerAgentClient.GetLcdOverdriveAsync();
+                    if (task.Wait(150) && task.Result.HasValue) return task.Result.Value;
+                }
+                catch { }
+            }
+            ulong? apge = NitroSense3Protocol.ExchangeDirect(20, 0x0A, false);
+            if (apge.HasValue && (apge.Value & 0xFF) == 0)
+                return ((apge.Value >> 8) & 0xFF) != 0;
             ulong? reply = ReadGamingProfileRaw(0);
             return reply.HasValue && (reply.Value & 0xFF) == 0 ? ((reply.Value >> 48) & 0xFF) == 1 : null;
         }
@@ -1372,18 +1579,12 @@ namespace PredatorControlApp
             if (_testIo != null)
                 return Acknowledged(SendCommand("SetGamingMiscSetting", ((enable ? 1UL : 0UL) << 32) | 0x0EUL).success);
 
-            bool agentOk = false;
-            try
+            if (Capabilities.Services.TryGetValue("AASSvc", out var aas) && aas is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true } &&
+                VerifiedAcerProtocol.ReviewedService(aas))
             {
-                bool sOk = AcerAgentClient.SetBootSoundAsync(enable).GetAwaiter().GetResult();
-                bool aOk = AcerAgentClient.SetBootAnimationAsync(enable).GetAwaiter().GetResult();
-                agentOk = sOk || aOk;
-            }
-            catch { }
-            // Verified against AcerAgentService PSSocket::Set_Boot_Sound_Setting: subfunction 0x06, state in byte 1.
-            bool wmiOk = SendCommand("SetGamingMiscSetting", 0x06UL | (enable ? 0x100UL : 0UL)).success;
-            if (agentOk || wmiOk)
-            {
+                bool agentOk = false;
+                try { agentOk = AcerAgentClient.SetBootSoundAsync(enable).GetAwaiter().GetResult(); } catch { }
+                if (!agentOk) return new("failed", "AASSvc BOOT_SOUND command failed.");
                 try
                 {
                     var task = AcerAgentClient.GetBootSoundAsync();
@@ -1393,7 +1594,10 @@ namespace PredatorControlApp
                 catch { }
                 return new("unverified", "Command acknowledged; firmware state readback is unavailable.");
             }
-            return new("failed", "Hardware command failed. State and saved preference were not confirmed.");
+
+            // Single-selected-protocol rule: WMI subfunction 0x06 when AASSvc is unavailable.
+            bool wmiOk = SendCommand("SetGamingMiscSetting", 0x06UL | (enable ? 0x100UL : 0UL)).success;
+            return Acknowledged(wmiOk);
         }).Accepted;
 
 
@@ -1468,6 +1672,45 @@ namespace PredatorControlApp
                 return new("failed", "Hardware command failed. State and saved preference were not confirmed.");
             }).Accepted;
 
+
+        public int? GetUsbChargingCutoff()
+        {
+            if (_testIo != null)
+            {
+                ulong? testRaw = _testIo.ReadGamingMiscSetting(0x0D);
+                if (testRaw.HasValue && (testRaw.Value & 0xFF) == 0)
+                {
+                    int pct = (int)((testRaw.Value >> 8) & 0xFF);
+                    if (pct is 10 or 20 or 30) return pct;
+                }
+                return null;
+            }
+            ulong? raw = ReadGamingMiscSetting(0x0D);
+            if (raw.HasValue && (raw.Value & 0xFF) == 0)
+            {
+                int pct = (int)((raw.Value >> 8) & 0xFF);
+                if (pct is 10 or 20 or 30) return pct;
+            }
+            return null;
+        }
+
+        public bool SupportsStickyKey => Capabilities.SupportsStickyKey;
+
+        public bool SetStickyKey(bool enable) => Write(HardwareFeature.StickyKey, true, () =>
+        {
+            if (_testIo != null) return Acknowledged(_testIo.SendWmi("STICKY_KEY", enable ? 1UL : 0UL).success);
+            bool ok = AcerAgentClient.SetDeviceDataAsync("STICKY_KEY", new { status = enable ? 1 : 0 }).GetAwaiter().GetResult();
+            return ok
+                ? new("confirmed", "Sticky Key state updated via AASSvc.")
+                : new("failed", "AASSvc STICKY_KEY command failed.");
+        }).Accepted;
+
+        public bool? GetStickyKey()
+        {
+            if (_testIo != null || !Capabilities.SupportsStickyKey) return null;
+            string? json = AcerAgentClient.GetDeviceDataAsync("STICKY_KEY").GetAwaiter().GetResult();
+            return VerifiedAcerProtocol.ParseStatus(json, "STICKY_KEY");
+        }
 
         public bool GetUsbCharging()
         {

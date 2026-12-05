@@ -626,7 +626,43 @@ namespace PredatorControlApp
                 tipUsb.SetToolTip(_switchUsbCharging, "Power-off USB Charging:\nKeeps the USB port with the battery/lightning icon powered when the laptop is off or sleeping to charge external devices (phone, earbuds, etc.).");
 
                 _switchUsbCharging.CheckedChanged += async (s, e) =>
-                    await ChangeHardwareToggle(_switchUsbCharging, "UsbCharging", HardwareFeature.UsbCharging, value => _wmi.SetUsbCharging(value));
+                    await ChangeHardwareToggle(_switchUsbCharging, "UsbCharging", HardwareFeature.UsbCharging, value => _wmi.SetUsbCharging(value, SelectedUsbChargingCutoff()));
+
+                y += switchH + S(10);
+                _lblUsbChargingCutoff = MakeLabel("USB Charging Battery Cutoff", pad, y, FontBody, Color.FromArgb(120, 120, 135));
+                _cboUsbChargingCutoff = new PredatorDropDown
+                {
+                    Location = new Point(ClientSize.Width - pad - S(96), y - S(4)),
+                    Size = new Size(S(96), S(28))
+                };
+                _cboUsbChargingCutoff.Items.AddRange(["10%", "20%", "30%"]);
+                int currentCutoff = _wmi.GetUsbChargingCutoff() ?? 10;
+                _cboUsbChargingCutoff.SelectedIndex = currentCutoff switch { 20 => 1, 30 => 2, _ => 0 };
+                _cboUsbChargingCutoff.SelectedIndexChanged += async (_, _) =>
+                {
+                    if (_loadingPreferences || _changingHardwareToggle || _switchUsbCharging == null) return;
+                    int cutoff = SelectedUsbChargingCutoff();
+                    await Task.Run(() => _wmi.SetUsbCharging(_switchUsbCharging.Checked, cutoff));
+                    _jelli?.PublishState();
+                };
+                _buildTarget.Controls.Add(_cboUsbChargingCutoff);
+            }
+
+            if (_wmi.Capabilities.CanWrite(HardwareFeature.StickyKey))
+            {
+                y += switchH + S(12);
+                _lblStickyKey = MakeLabel("Sticky Key (Keyboard Accessibility)", pad, y, FontBody, Color.FromArgb(120, 120, 135));
+                CenterV(_lblStickyKey, y, switchH);
+
+                _switchStickyKey = new PredatorToggle
+                {
+                    Location = new Point(ClientSize.Width - pad - S(48), y),
+                    Size = new Size(S(48), switchH),
+                    Checked = _wmi.GetStickyKey() ?? false
+                };
+                _buildTarget.Controls.Add(_switchStickyKey);
+                _switchStickyKey.CheckedChanged += async (_, _) =>
+                    await ChangeHardwareToggle(_switchStickyKey, "StickyKey", HardwareFeature.StickyKey, value => _wmi.SetStickyKey(value));
             }
 
             // Hardware Key Action Customization
@@ -971,7 +1007,10 @@ namespace PredatorControlApp
                 {
                     SaveState("AutoCoolBoost", _switchAutoCoolBoost.Checked ? 1 : 0);
                 };
-                y += switchH + S(12);
+                y += switchH + S(6);
+
+                _lblCoolBoostNotice = MakeLabel("CoolBoost requires Fan Mode = Auto.", pad, y, FontBody, Color.FromArgb(130, 135, 150));
+                y += S(22);
             }
 
             _coolBoostRows = _buildTarget.Controls.Cast<Control>().Skip(start).ToArray();
@@ -986,6 +1025,16 @@ namespace PredatorControlApp
             var caps = capabilities ?? _wmi.Capabilities;
             var keyboardUi = KeyboardControlProjection.From(caps);
             _keyboardUiSignature = KeyboardUiSignature(keyboardUi, caps);
+
+            if (caps.WindowsDynamicLightingEnabled)
+            {
+                _lblDynamicLightingWarning = MakeLabel(
+                    "Windows Dynamic Lighting is enabled and may override app RGB effects.",
+                    pad, y, FontBody, Color.FromArgb(255, 190, 60));
+                _lblDynamicLightingWarning.AutoSize = false;
+                _lblDynamicLightingWarning.Size = new Size(contentW, S(24));
+                y += S(26);
+            }
 
             if (!keyboardUi.Rgb)
             {
@@ -1195,6 +1244,115 @@ namespace PredatorControlApp
 
             y += keyboardUi.IdleTimeout ? switchH + S(12) : (keyboardUi.Rgb ? S(28) + S(12) : S(8));
             BuildChassisLogoSection(caps, pad, contentW, ref y, btnH, switchH, gap);
+            BuildLightbarSection(caps, pad, contentW, ref y, btnH, gap);
+        }
+
+        private int SelectedUsbChargingCutoff() => _cboUsbChargingCutoff?.SelectedIndex switch
+        {
+            1 => 20,
+            2 => 30,
+            _ => 10
+        };
+
+        private void BuildLightbarSection(HardwareCapabilities caps, int pad, int contentW, ref int y, int btnH, int gap)
+        {
+            if (!caps.SupportsLightbar)
+            {
+                var lbEvidence = caps.Results.GetValueOrDefault(HardwareFeature.Lightbar);
+                if (lbEvidence != null && lbEvidence.Status != CapabilityStatus.Unsupported)
+                {
+                    AddSeparator(y);
+                    y += S(14);
+                    MakeSectionHeader("REAR CHASSIS LIGHTBAR", pad, y);
+                    y += S(24);
+                    _lblLightbarStatus = MakeLabel(
+                        FormatCapabilityStatusExplanation(lbEvidence.Status, lbEvidence.Evidence, lbEvidence.RestrictionCode),
+                        pad, y, FontBody, Color.Gray);
+                    _lblLightbarStatus.AutoSize = false;
+                    _lblLightbarStatus.Size = new Size(contentW, S(36));
+                    y += S(40);
+                }
+                return;
+            }
+
+            AddSeparator(y);
+            y += S(14);
+            MakeSectionHeader("REAR CHASSIS LIGHTBAR", pad, y);
+            y += S(24);
+
+            _lblLightbarMode = MakeLabel("EFFECT", pad, y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+            y += S(18);
+            int dropH = S(32);
+            _cboLightbarMode = new PredatorDropDown { Location = new Point(pad, y), Size = new Size(contentW, dropH) };
+            _cboLightbarMode.Items.AddRange(["Off", "Static", "Breathing", "Neon", "Wave", "Shift"]);
+            _cboLightbarMode.SelectedIndex = 1;
+            _buildTarget.Controls.Add(_cboLightbarMode);
+            _cboLightbarMode.SelectedIndexChanged += async (_, _) =>
+            {
+                if (_restoringLighting) return;
+                byte mode = (byte)Math.Max(0, _cboLightbarMode.SelectedIndex);
+                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
+                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+                await ApplyRearLightbarFromClassicAsync(mode, speed, brightness, _lightbarColor);
+            };
+            y += dropH + S(12);
+
+            _btnLightbarColor = MakeButton("Lightbar Color...", pad, y, contentW, btnH);
+            _btnLightbarColor.ColorIndicator = _lightbarColor;
+            _btnLightbarColor.Click += async (_, _) =>
+            {
+                if (_restoringLighting) return;
+                _colorPicker.Color = _lightbarColor;
+                if (_colorPicker.ShowDialog() == DialogResult.OK)
+                {
+                    _lightbarColor = _colorPicker.Color;
+                    _btnLightbarColor.ColorIndicator = _lightbarColor;
+                    byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
+                    byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
+                    byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+                    await ApplyRearLightbarFromClassicAsync(mode, speed, brightness, _lightbarColor);
+                }
+            };
+            y += btnH + S(12);
+
+            int sliderW = (contentW - gap * 4) / 2;
+            _lblLightbarBrightness = MakeLabel("LIGHTBAR BRIGHTNESS: 100%", pad, y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+            _lightbarBrightnessSlider = new PredatorSlider { Location = new Point(pad, y + S(22)), Size = new Size(sliderW, S(28)), Minimum = 0, Maximum = 100, Value = 100 };
+            _buildTarget.Controls.Add(_lightbarBrightnessSlider);
+            _lightbarBrightnessSlider.ValueChanged += (_, _) =>
+            {
+                if (_lblLightbarBrightness != null)
+                    _lblLightbarBrightness.Text = $"LIGHTBAR BRIGHTNESS: {_lightbarBrightnessSlider.Value}%";
+            };
+            _lightbarBrightnessSlider.ValueCommitted += async (_, _) =>
+            {
+                if (_restoringLighting) return;
+                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
+                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
+                await ApplyRearLightbarFromClassicAsync(mode, speed, (byte)_lightbarBrightnessSlider.Value, _lightbarColor);
+            };
+
+            _lblLightbarSpeed = MakeLabel("LIGHTBAR SPEED: 1", ClientSize.Width / 2 + S(10), y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+            _lightbarSpeedSlider = new PredatorSlider { Location = new Point(ClientSize.Width / 2 + S(10), y + S(22)), Size = new Size(sliderW, S(28)), Minimum = 1, Maximum = 9, Value = 1 };
+            _buildTarget.Controls.Add(_lightbarSpeedSlider);
+            _lightbarSpeedSlider.ValueChanged += (_, _) =>
+            {
+                if (_lblLightbarSpeed != null)
+                    _lblLightbarSpeed.Text = $"LIGHTBAR SPEED: {_lightbarSpeedSlider.Value}";
+            };
+            _lightbarSpeedSlider.ValueCommitted += async (_, _) =>
+            {
+                if (_restoringLighting) return;
+                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
+                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+                await ApplyRearLightbarFromClassicAsync(mode, (byte)_lightbarSpeedSlider.Value, brightness, _lightbarColor);
+            };
+            y += S(54);
+
+            _lblLightbarStatus = MakeLabel(caps.Results.GetValueOrDefault(HardwareFeature.Lightbar)?.Evidence ?? "EC Rear Lightbar ready.", pad, y, FontBody, Color.Gray);
+            _lblLightbarStatus.AutoSize = false;
+            _lblLightbarStatus.Size = new Size(contentW, S(36));
+            y += S(40);
         }
 
         private void BuildChassisLogoSection(HardwareCapabilities caps, int pad, int contentW, ref int y, int btnH, int switchH, int gap)
@@ -1722,6 +1880,8 @@ namespace PredatorControlApp
             PlaceToggle(_switchJelliEnabled);
             PlaceToggle(_switchBootSound);
             PlaceToggle(_switchUsbCharging);
+            if (_cboUsbChargingCutoff != null) _cboUsbChargingCutoff.Left = ClientSize.Width - pad - _cboUsbChargingCutoff.Width;
+            PlaceToggle(_switchStickyKey);
             PlaceToggle(_switchAutoCoolBoost);
             PlaceToggle(_switchOptimizeServices);
             PlaceToggle(_switchOverlay);

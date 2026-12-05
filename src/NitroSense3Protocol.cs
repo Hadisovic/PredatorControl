@@ -12,9 +12,14 @@ internal static class NitroSense3Protocol
     internal const string ApgeBackend = "nitrosense3-apge";
     internal const string OperationModePipeBackend = "nitrosense3-opmode";
     internal const string OperationModeWmiBackend = "nitrosense3-wmi-opmode";
+    internal const ushort CmdGamingLedGroupColorSet = 11;
+    internal const ushort CmdGamingLedGroupColorGet = 12;
     internal const ushort CmdSetOperationMode = 30;
     internal const ushort CmdWmiSetGamingMiscSetting = 33;
     internal const ushort CmdWmiGetGamingMiscSetting = 34;
+
+    internal static ulong PackGroupColor(byte groupIndex, byte r, byte g, byte b) =>
+        (ulong)groupIndex | ((ulong)(byte)Math.Ceiling(r * 0.5) << 8) | ((ulong)g << 16) | ((ulong)b << 24);
     internal const uint MiscSubfunctionOperationMode = 0x0B;
     internal const byte ModeQuiet = 0;
     internal const byte ModeDefault = 1;

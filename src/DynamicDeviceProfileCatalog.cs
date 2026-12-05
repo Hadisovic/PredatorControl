@@ -14,7 +14,18 @@ public sealed record OemGpuOverclockOffsets(string PciSubsystemId, int QuietCore
     };
 }
 
-public sealed record OemModelCatalogEntry(string Model, string SourcePackage, int MachineType, int LightingType, bool PerKey, int CpuFanCount, int GpuFanCount, int SystemFanCount, IReadOnlyList<OemGpuOverclockOffsets> GpuProfiles);
+public sealed record OemModelCatalogEntry(
+    string Model,
+    string SourcePackage,
+    int MachineType,
+    int LightingType,
+    bool PerKey,
+    int CpuFanCount,
+    int GpuFanCount,
+    int SystemFanCount,
+    IReadOnlyList<OemGpuOverclockOffsets> GpuProfiles,
+    bool SupportsEcLogo = false,
+    bool Is2024PlusChassis = false);
 
 public static class DynamicDeviceProfileCatalog
 {
@@ -82,20 +93,41 @@ public static class DynamicDeviceProfileCatalog
         ["ANV17-41"] = new("ANV17-41", "PredatorSense-5.2.109", 2, 1, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_25AC&SUBSYS_190A1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28A1&SUBSYS_190A1025", 0, 0, 0, 100, 0, 0, 0, 200)]),
         ["ANV17-61"] = new("ANV17-61", "PredatorSense-5.2.109", 2, 1, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_25AC&SUBSYS_183B1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28A1&SUBSYS_183B1025", 0, 0, 0, 100, 0, 0, 0, 200)]),
         ["PH16-71"] = new("PH16-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_166C1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_16811025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_166C1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_16811025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_166C1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_16811025", 0, 0, 0, 100, 0, 0, 0, 200)]),
-        ["PH16-72"] = new("PH16-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2757&SUBSYS_172D1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_172D1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_172D1025", 0, 0, 0, 100, 0, 0, 0, 0)]),
+        ["PH16-72"] = new("PH16-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2757&SUBSYS_172D1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_172D1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_172D1025", 0, 0, 0, 100, 0, 0, 0, 0)], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PH16-73"] = new("PH16-73", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
         ["PH18-71"] = new("PH18-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_166E1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_16821025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_166E1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_16821025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_166E1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_16821025", 0, 0, 0, 100, 0, 0, 0, 200)]),
-        ["PH18-72"] = new("PH18-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2757&SUBSYS_17361025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_17361025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17361025", 0, 0, 0, 100, 0, 0, 0, 0)]),
+        ["PH18-72"] = new("PH18-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2757&SUBSYS_17361025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_27E0&SUBSYS_17361025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17361025", 0, 0, 0, 100, 0, 0, 0, 0)], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PH18-73"] = new("PH18-73", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PH315-54"] = new("PH315-54", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, []),
         ["PH315-55"] = new("PH315-55", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_249C&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_249D&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24A0&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24DC&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24DD&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24E0&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_2520&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_2560&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200)]),
         ["PH315-55S"] = new("PH315-55S", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_249C&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_249D&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24A0&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24DC&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24DD&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_24E0&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_2520&SUBSYS_15981025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_2560&SUBSYS_15991025", 0, 0, 100, 100, 0, 0, 200, 200)]),
+        ["PH317-55"] = new("PH317-55", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, []),
+        ["PH317-56"] = new("PH317-56", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, []),
+        ["PH517-52"] = new("PH517-52", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, []),
         ["PH3D15-71"] = new("PH3D15-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_24A0&SUBSYS_17091025", 0, 0, 100, 100, 0, 0, 200, 200), new("PCI\\VEN_10DE&DEV_27A0&SUBSYS_17091025", 0, 0, 100, 100, 0, 0, 200, 200)]),
-        ["PHN14-51"] = new("PHN14-51", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17291025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17291025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17291025", 0, 0, 0, 100, 0, 0, 0, 0)]),
+        ["PHN14-51"] = new("PHN14-51", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17291025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17291025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17291025", 0, 0, 0, 100, 0, 0, 0, 0)], SupportsEcLogo: true, Is2024PlusChassis: true),
         ["PHN16-71"] = new("PHN16-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_170F1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28A0&SUBSYS_170F1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28A1&SUBSYS_170F1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_170F1025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_170F1025", 0, 0, 0, 100, 0, 0, 0, 200)]),
-        ["PHN16-72"] = new("PHN16-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17311025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17311025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17311025", 0, 0, 0, 100, 0, 0, 0, 200)]),
-        ["PHN18-71"] = new("PHN18-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17301025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17301025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17301025", 0, 0, 0, 100, 0, 0, 0, 200)]),
+        ["PHN16-72"] = new("PHN16-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17311025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17311025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17311025", 0, 0, 0, 100, 0, 0, 0, 200)], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PHN16-73"] = new("PHN16-73", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PHN16S-71"] = new("PHN16S-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PHN18-71"] = new("PHN18-71", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17301025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17301025", 0, 0, 0, 100, 0, 0, 0, 200), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17301025", 0, 0, 0, 100, 0, 0, 0, 200)], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PHN18-72"] = new("PHN18-72", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
         ["PT14-51"] = new("PT14-51", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_166D1025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_166D1025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_166D1025", 0, 0, 0, 100, 0, 0, 0, 0)]),
+        ["PT14-52"] = new("PT14-52", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PT14-52T"] = new("PT14-52T", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
         ["PT16-51"] = new("PT16-51", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_166F1025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_2860&SUBSYS_16751025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_166F1025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_166F1025", 0, 0, 0, 100, 0, 0, 0, 0)]),
-        ["PTN16-51"] = new("PTN16-51", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17491025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17491025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17491025", 0, 0, 0, 100, 0, 0, 0, 0)]),
+        ["PT16-52"] = new("PT16-52", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [], SupportsEcLogo: true, Is2024PlusChassis: true),
+        ["PTN16-51"] = new("PTN16-51", "PredatorSense-5.2.109", 0, 4, false, 1, 1, 0, [new("PCI\\VEN_10DE&DEV_2860&SUBSYS_17491025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E0&SUBSYS_17491025", 0, 0, 0, 100, 0, 0, 0, 0), new("PCI\\VEN_10DE&DEV_28E1&SUBSYS_17491025", 0, 0, 0, 100, 0, 0, 0, 0)], SupportsEcLogo: true, Is2024PlusChassis: true),
         ["PTX17-71"] = new("PTX17-71", "PredatorSense-5.2.109", 0, 4, false, 1, 2, 0, [new("PCI\\VEN_10DE&DEV_2757&SUBSYS_167B1025", 0, 0, 0, 100, 0, 0, 0, 0)]),
+        ["AN16-52"] = new("AN16-52", "PredatorSense-5.2.109", 2, 1, false, 1, 1, 0, [], Is2024PlusChassis: true),
+        ["AN515-45S"] = new("AN515-45S", "NitroSense-3.01.3056", 1, 1, false, 1, 1, 0, []),
+        ["AN515-51"] = new("AN515-51", "NitroSense-3.01.3056", 0, 0, false, 1, 1, 0, []),
+        ["AN515-57S"] = new("AN515-57S", "NitroSense-3.01.3056", 1, 1, false, 1, 1, 0, []),
+        ["ANV16-51"] = new("ANV16-51", "PredatorSense-5.2.109", 2, 1, false, 1, 1, 0, [], Is2024PlusChassis: true),
+        ["ANV16-72"] = new("ANV16-72", "PredatorSense-5.2.109", 2, 1, false, 1, 1, 0, [], Is2024PlusChassis: true),
+        ["N50-650"] = new("N50-650", "PredatorSense-5.2.109", 0, 0, false, 1, 1, 1, []),
+        ["PO3-650"] = new("PO3-650", "PredatorSense-5.2.109", 0, 0, false, 1, 1, 1, []),
+        ["PO5-650"] = new("PO5-650", "PredatorSense-5.2.109", 0, 0, false, 1, 1, 1, []),
     });
 
     public static OemModelCatalogEntry? TryGetModel(string? normalizedModel) =>

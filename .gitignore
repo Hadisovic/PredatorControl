@@ -74,3 +74,16 @@ docs/*
 !docs/oem-artifacts.json
 !docs/OVERLAY_VALIDATION.md
 !docs/CAPABILITY_IMPLEMENTATION.md
+
+# Workspace-level Acer, REA, Diagnostics, and Test-Builds artifacts (never commit)
+REA-Research/
+Diagnostics/
+Test-Builds/
+PredatorControl-Baseline/
+Predator Sense_*/
+Nitro Sense_*/
+*.msi
+*.cab
+*.appx
+*.appxbundle
+*.asar

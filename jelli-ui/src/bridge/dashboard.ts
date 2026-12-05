@@ -10,10 +10,33 @@ export function restoreTab(saved: string | null): DashboardTab {
 
 export function sectionTab(id: string): DashboardTab {
   if (['power', 'fans', 'hardware'].includes(id)) return 'Hardware'
-  if (['rgb', 'keyboard', 'keyboardProfile'].includes(id)) return 'Keyboard'
+  if (['rgb', 'keyboard', 'chassisLogo', 'keyboardProfile'].includes(id)) return 'Keyboard'
   if (id === 'games') return 'Games'
   if (['app', 'compatibility'].includes(id)) return 'Settings'
   return 'Overview'
+}
+
+export function canShowChassisLogo(chassisLighting?: {supported?: boolean} | null): boolean {
+  return chassisLighting?.supported === true
+}
+
+export function formatCapabilityStatus(status?: string, evidence?: string | null, restrictionCode?: string | null): string {
+  const prefix = status === 'supported'
+    ? 'Supported'
+    : status === 'restrictedByPowerState'
+      ? 'Restricted by power state (connect AC power or change power mode)'
+      : status === 'restrictedByFirmware'
+        ? 'Restricted by firmware / BIOS settings'
+        : status === 'temporarilyUnavailable' || status === 'unavailable'
+          ? 'Temporarily unavailable (required service or interface offline)'
+          : status === 'notYetVerified'
+            ? 'Not yet verified on this hardware'
+            : status === 'unknown'
+              ? 'Hardware capability unknown'
+              : 'Not supported on this model'
+  const code = restrictionCode?.trim() ? ` [${restrictionCode.trim()}]` : ''
+  const detail = evidence?.trim() ? `: ${evidence.trim()}` : ''
+  return `${prefix}${code}${detail}`
 }
 
 export function canPreviewZones(supportsRgb: boolean, controlIds: string[], zoneCount = 4): boolean {

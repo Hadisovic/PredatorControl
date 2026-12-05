@@ -76,8 +76,11 @@ Check(neoCaps.CanWrite(HardwareFeature.FanAuto) && neoCaps.CanWrite(HardwareFeat
       !neoCaps.CanWrite(HardwareFeature.Power) && neoCaps.PowerModeCount == 0,
       "PHN16-71 retains supported fan controls while unadvertised WMI power modes stay hidden");
 var neo72 = DeviceProfileResolver.Resolve(Discovery("Predator Helios Neo PHN16-72"));
-Check(!neo72.CanWrite(HardwareFeature.FanManual) && !neo72.CanWrite(HardwareFeature.FanCurve),
-      "PHN16-72 remains fail-closed without a matching fan protocol or reviewed model exception");
+Check(neo72.ProfileId == "predator-phn16-72-dynamic" && neo72.CanWrite(HardwareFeature.FanManual) && neo72.CanWrite(HardwareFeature.FanCurve),
+      "PHN16-72 resolves via the reviewed 82-model OEM catalog");
+var unlistedNeo = DeviceProfileResolver.Resolve(Discovery("Predator Helios Neo PHN99-99"));
+Check(!unlistedNeo.CanWrite(HardwareFeature.FanManual) && !unlistedNeo.CanWrite(HardwareFeature.FanCurve),
+      "Unlisted model remains fail-closed without a matching fan protocol or reviewed model exception");
 Check(!predatorCaps.SupportsGpuMux, "Predator branding does not imply MUX");
 Check(!predatorCaps.SupportsCoolBoost, "Predator family does not imply CoolBoost");
 Check(DeviceProfileResolver.Resolve(fixedRed).Keyboard.Kind == KeyboardKind.Binary, "AN515-58 fixed-red fixture resolves binary controls");
@@ -671,6 +674,8 @@ using var testGraph = new FanCurveGraph { MinSpeed = 10, Points = testCurve };
 Check(testGraph.InterpolateSpeed(30) >= 10 && testGraph.InterpolateSpeed(40) >= 10,
       "FanCurveGraph enforces 10% minimum floor during runtime interpolation");
 
+Phn18LightingAndCapabilityChecks.Run(Check);
+
 Console.WriteLine($"{passed} compatibility checks passed. All identities, services, sensors and command outcomes were synthetic. No hardware accessed.");
 
 sealed class FakeKeyboard : IKeyboardFirmware
@@ -687,6 +692,9 @@ sealed class FakeIo : IHardwareTestIo, IDisposable
     public ulong WmiFailureOutput = 1;
     public int FailAtWrite = -1;
     public List<(string, ulong)> Writes = [];
+    public List<byte[]> LightingPayloads = [];
+    public List<byte[]> GamingLedPayloads = [];
+    public Func<string, ulong, (bool success, ulong output)>? ReadWmiHandler;
     public Dictionary<ulong, int?> Sensors = [];
     public int LightingWrites, BatteryWrites, GpuWrites, WindowsPowerWrites, WindowsPlanWrites, AgentWrites, AgentFanWrites;
     public List<(byte Mode, byte? CpuSpeed, byte? GpuSpeed)> AgentFanCalls = [];
@@ -750,7 +758,9 @@ sealed class FakeIo : IHardwareTestIo, IDisposable
     }
     public ulong? ReadGamingMiscSetting(uint input) =>
         NitroReadUnavailable || input != 0x0B ? null : ((ulong)NitroOperationModeState << 8);
-    public bool SendLighting(byte[] payload) { LightingWrites++; return Succeed; }
+    public bool SendLighting(byte[] payload) { LightingWrites++; LightingPayloads.Add((byte[])payload.Clone()); return Succeed; }
+    public bool SendGamingLed(byte[] payload) { GamingLedPayloads.Add((byte[])payload.Clone()); return Succeed; }
+    public (bool, ulong) ReadWmi(string method, ulong input) => ReadWmiHandler != null ? ReadWmiHandler(method, input) : (false, 0);
     public int? ReadSensor(ulong sensor) => Sensors.GetValueOrDefault(sensor);
     public bool SetBatteryLimit(bool enabled) { BatteryWrites++; return Succeed; }
     public bool? ReadBatteryLimit() => BatteryReadback;

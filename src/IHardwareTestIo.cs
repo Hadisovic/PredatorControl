@@ -16,6 +16,8 @@ internal interface IHardwareTestIo
     ulong? ReadGamingMiscSetting(uint input) => null;
     (bool success, ulong output) SendWmi(string method, ulong input);
     bool SendLighting(byte[] payload);
+    bool SendGamingLed(byte[] payload) => true;
+    (bool success, ulong output) ReadWmi(string method, ulong input) => (false, 0);
     int? ReadSensor(ulong sensor);
     bool SetBatteryLimit(bool enabled);
     bool? ReadBatteryLimit();

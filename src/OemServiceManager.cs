@@ -731,15 +731,6 @@ namespace PredatorControlApp
         }
 
         /// <summary>
-        /// Writes AcerCareCenter Battery 80% charge threshold registry keys to both 64-bit and 32-bit registry paths.
-        /// This activates the battery limiter directly without requiring Acer Care Center software.
-        /// </summary>
-        public static void ConfigureNitroBatteryLimitRegistry()
-        {
-            // Service repair cannot establish or change a firmware charging limit.
-        }
-
-        /// <summary>
         /// Dispatches auto-repair and auto-install routines tailored to the detected chassis.
         /// </summary>
         public static (bool success, string summary) AutoRepairForChassis(AcerChassisFamily chassis, Action<string>? statusCallback = null, bool forcePrompt = false)

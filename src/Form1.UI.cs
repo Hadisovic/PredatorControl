@@ -983,8 +983,9 @@ namespace PredatorControlApp
             int pad = S(24), gap = S(6), btnH = S(34), switchH = S(30);
             int contentW = ClientSize.Width - pad * 2;
             int y = S(16);
-            var keyboardUi = KeyboardControlProjection.From(capabilities ?? _wmi.Capabilities);
-            _keyboardUiSignature = KeyboardUiSignature(keyboardUi);
+            var caps = capabilities ?? _wmi.Capabilities;
+            var keyboardUi = KeyboardControlProjection.From(caps);
+            _keyboardUiSignature = KeyboardUiSignature(keyboardUi, caps);
 
             if (!keyboardUi.Rgb)
             {
@@ -1191,6 +1192,143 @@ namespace PredatorControlApp
                     await ChangeKeyboardFromClassicAsync(false, _switchBacklight30s.Checked);
                 };
             }
+
+            y += keyboardUi.IdleTimeout ? switchH + S(12) : (keyboardUi.Rgb ? S(28) + S(12) : S(8));
+            BuildChassisLogoSection(caps, pad, contentW, ref y, btnH, switchH, gap);
+        }
+
+        private void BuildChassisLogoSection(HardwareCapabilities caps, int pad, int contentW, ref int y, int btnH, int switchH, int gap)
+        {
+            AddSeparator(y);
+            y += S(14);
+            MakeSectionHeader("REAR LOGO / CHASSIS LIGHTING", pad, y);
+            y += S(24);
+
+            if (!caps.SupportsChassisLogo)
+            {
+                var logoEvidence = caps.Results.GetValueOrDefault(HardwareFeature.ChassisLogo);
+                string explanation = FormatCapabilityStatusExplanation(
+                    logoEvidence?.Status ?? CapabilityStatus.Unsupported,
+                    logoEvidence?.Evidence ?? caps.ChassisLighting.Evidence,
+                    logoEvidence?.RestrictionCode);
+                _lblChassisLogoStatus = MakeLabel(explanation, pad, y, FontBody, Color.Gray);
+                _lblChassisLogoStatus.AutoSize = false;
+                _lblChassisLogoStatus.Size = new Size(contentW, S(40));
+                y += S(44);
+                return;
+            }
+
+            var lighting = caps.ChassisLighting;
+            _lblChassisLogoToggle = MakeLabel("Rear Logo Lighting", pad, y, FontBody, Color.FromArgb(200, 210, 220));
+            CenterV(_lblChassisLogoToggle, y, switchH);
+            _switchChassisLogo = new PredatorToggle
+            {
+                Location = new Point(ClientSize.Width - pad - S(48), y),
+                Size = new Size(S(48), switchH)
+            };
+            _buildTarget.Controls.Add(_switchChassisLogo);
+            _switchChassisLogo.CheckedChanged += async (_, _) =>
+            {
+                if (_restoringLighting || _updatingChassisLogo) return;
+                var mode = SelectedChassisLogoMode == ChassisLogoMode.Off && _switchChassisLogo.Checked
+                    ? ChassisLogoMode.Static
+                    : SelectedChassisLogoMode;
+                byte brightness = (byte)(_chassisLogoBrightnessSlider?.Value ?? 100);
+                byte speed = (byte)(_chassisLogoSpeedSlider?.Value ?? 1);
+                await ApplyChassisLogoFromClassicAsync(_switchChassisLogo.Checked, mode, _chassisLogoColor, brightness, speed);
+            };
+            y += switchH + S(10);
+
+            _lblChassisLogoMode = MakeLabel("EFFECT", pad, y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+            y += S(18);
+            int dropH = S(32);
+            _chassisLogoModeValues = lighting.SupportedModes.Count > 0
+                ? lighting.SupportedModes.ToArray()
+                : [ChassisLogoMode.Static, ChassisLogoMode.Breathing, ChassisLogoMode.Neon, ChassisLogoMode.Off];
+            _cboChassisLogoMode = new PredatorDropDown { Location = new Point(pad, y), Size = new Size(contentW, dropH) };
+            foreach (var m in _chassisLogoModeValues) _cboChassisLogoMode.Items.Add(FormatChassisLogoModeName(m));
+            _cboChassisLogoMode.SelectedIndex = 0;
+            _buildTarget.Controls.Add(_cboChassisLogoMode);
+            _cboChassisLogoMode.SelectedIndexChanged += async (_, _) =>
+            {
+                if (_restoringLighting || _updatingChassisLogo) return;
+                var mode = SelectedChassisLogoMode;
+                bool enabled = mode != ChassisLogoMode.Off;
+                byte brightness = (byte)(_chassisLogoBrightnessSlider?.Value ?? 100);
+                byte speed = (byte)(_chassisLogoSpeedSlider?.Value ?? 1);
+                await ApplyChassisLogoFromClassicAsync(enabled, mode, _chassisLogoColor, brightness, speed);
+            };
+            y += dropH + S(12);
+
+            if (lighting.SupportsColor)
+            {
+                _btnChassisLogoColor = MakeButton("Rear Logo Color...", pad, y, contentW, btnH);
+                _btnChassisLogoColor.ColorIndicator = _chassisLogoColor;
+                _btnChassisLogoColor.Click += async (_, _) =>
+                {
+                    if (_restoringLighting || _updatingChassisLogo) return;
+                    _colorPicker.Color = _chassisLogoColor;
+                    if (_colorPicker.ShowDialog() == DialogResult.OK)
+                    {
+                        _chassisLogoColor = _colorPicker.Color;
+                        var mode = SelectedChassisLogoMode == ChassisLogoMode.Off ? ChassisLogoMode.Static : SelectedChassisLogoMode;
+                        byte brightness = (byte)(_chassisLogoBrightnessSlider?.Value ?? 100);
+                        byte speed = (byte)(_chassisLogoSpeedSlider?.Value ?? 1);
+                        await ApplyChassisLogoFromClassicAsync(true, mode, _chassisLogoColor, brightness, speed);
+                    }
+                };
+                y += btnH + S(12);
+            }
+
+            if (lighting.SupportsBrightness || lighting.SupportsSpeed)
+            {
+                int sliderW = (contentW - gap * 4) / 2;
+                if (lighting.SupportsBrightness)
+                {
+                    _lblChassisLogoBrightness = MakeLabel("LOGO BRIGHTNESS: 100%", pad, y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+                    _chassisLogoBrightnessSlider = new PredatorSlider { Location = new Point(pad, y + S(22)), Size = new Size(sliderW, S(28)), Minimum = 0, Maximum = 100, Value = 100 };
+                    _buildTarget.Controls.Add(_chassisLogoBrightnessSlider);
+                    _chassisLogoBrightnessSlider.ValueChanged += (_, _) =>
+                    {
+                        if (_lblChassisLogoBrightness != null)
+                            _lblChassisLogoBrightness.Text = $"LOGO BRIGHTNESS: {_chassisLogoBrightnessSlider.Value}%";
+                    };
+                    _chassisLogoBrightnessSlider.ValueCommitted += async (_, _) =>
+                    {
+                        if (_restoringLighting || _updatingChassisLogo) return;
+                        byte brightness = (byte)_chassisLogoBrightnessSlider.Value;
+                        bool enabled = brightness > 0 && SelectedChassisLogoMode != ChassisLogoMode.Off;
+                        var mode = enabled && SelectedChassisLogoMode == ChassisLogoMode.Off ? ChassisLogoMode.Static : SelectedChassisLogoMode;
+                        byte speed = (byte)(_chassisLogoSpeedSlider?.Value ?? 1);
+                        await ApplyChassisLogoFromClassicAsync(enabled, mode, _chassisLogoColor, brightness, speed);
+                    };
+                }
+                if (lighting.SupportsSpeed)
+                {
+                    _lblChassisLogoSpeed = MakeLabel("LOGO SPEED: 1", ClientSize.Width / 2 + S(10), y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+                    _chassisLogoSpeedSlider = new PredatorSlider { Location = new Point(ClientSize.Width / 2 + S(10), y + S(22)), Size = new Size(sliderW, S(28)), Minimum = 1, Maximum = 9, Value = 1 };
+                    _buildTarget.Controls.Add(_chassisLogoSpeedSlider);
+                    _chassisLogoSpeedSlider.ValueChanged += (_, _) =>
+                    {
+                        if (_lblChassisLogoSpeed != null)
+                            _lblChassisLogoSpeed.Text = $"LOGO SPEED: {_chassisLogoSpeedSlider.Value}";
+                    };
+                    _chassisLogoSpeedSlider.ValueCommitted += async (_, _) =>
+                    {
+                        if (_restoringLighting || _updatingChassisLogo) return;
+                        byte brightness = (byte)(_chassisLogoBrightnessSlider?.Value ?? 100);
+                        byte speed = (byte)_chassisLogoSpeedSlider.Value;
+                        await ApplyChassisLogoFromClassicAsync(SelectedChassisLogoMode != ChassisLogoMode.Off, SelectedChassisLogoMode, _chassisLogoColor, brightness, speed);
+                    };
+                }
+                y += S(54);
+            }
+
+            _lblChassisLogoStatus = MakeLabel(lighting.Evidence, pad, y, FontBody, Color.Gray);
+            _lblChassisLogoStatus.AutoSize = false;
+            _lblChassisLogoStatus.Size = new Size(contentW, S(36));
+            y += S(40);
+            UpdateChassisLogoUi(caps);
         }
 
         private void SwitchClassicTab(int index, bool save = true, bool adjustHeight = true)

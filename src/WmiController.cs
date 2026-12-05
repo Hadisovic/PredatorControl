@@ -284,8 +284,105 @@ namespace PredatorControlApp
         }
 
         private bool SendLedCommand(byte[] payload) => Write(HardwareFeature.Rgb,
-            payload.Length == 16 && payload[0] <= 7 && payload[1] is >= 1 and <= 9 && payload[2] <= 100,
+            payload.Length == 16 && payload[0] <= 7 && (payload[0] == 0 ? payload[1] <= 9 : payload[1] is >= 1 and <= 9) && payload[2] <= 100,
             () => Acknowledged(SendLedCommandRaw(payload))).Accepted;
+
+        private static readonly Lazy<(byte Major, byte Minor)?> CachedSmbiosType172 = new(ReadSmbiosType172Version);
+
+        private static (byte Major, byte Minor)? ReadSmbiosType172Version()
+        {
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\WMI"), new ObjectQuery("SELECT SmbiosMajorVersion, SmbiosMinorVersion, SMBiosData FROM MSSmBios_RawSMBiosTables"),
+                    new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(2) });
+                using var objects = searcher.Get();
+                foreach (ManagementObject obj in objects)
+                {
+                    using (obj)
+                    {
+                        if (obj["SMBiosData"] is byte[] raw && raw.Length >= 6)
+                        {
+                            int i = 0;
+                            while (i + 4 <= raw.Length)
+                            {
+                                byte type = raw[i];
+                                byte length = raw[i + 1];
+                                if (length < 4 || i + length > raw.Length) break;
+                                if (type == 172 && length >= 6)
+                                    return (raw[i + 4], raw[i + 5]);
+                                int next = i + length;
+                                while (next + 1 < raw.Length && !(raw[next] == 0 && raw[next + 1] == 0)) next++;
+                                i = next + 2;
+                            }
+                        }
+                        if (obj["SmbiosMajorVersion"] != null && obj["SmbiosMinorVersion"] != null)
+                            return (Convert.ToByte(obj["SmbiosMajorVersion"]), Convert.ToByte(obj["SmbiosMinorVersion"]));
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        internal static int ResolveSetGamingLedPayloadLength((byte Major, byte Minor)? smbios172, bool is2024PlusChassis)
+        {
+            if (smbios172 is var (major, minor))
+            {
+                if (major < 2 || (major == 2 && minor < 86)) return 8;
+                if (major == 2 && minor <= 90) return 12;
+                return 16;
+            }
+            return is2024PlusChassis ? 16 : 8;
+        }
+
+        private bool SendGamingLedRaw(byte[] payload)
+        {
+            if (_disposed || payload.Length is not (8 or 12 or 16) || payload[0] != 0x08) return false;
+            if (!HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-wmi-rgb")) return false;
+            if (_testIo != null) return _testIo.SendGamingLed(payload);
+            lock (_lock)
+            {
+                try
+                {
+                    var obj = GetWmiObject();
+                    if (obj == null) return false;
+                    using var inParams = obj.GetMethodParameters("SetGamingLED");
+                    inParams["gmInput"] = payload;
+                    using var outParams = obj.InvokeMethod("SetGamingLED", inParams, new InvokeMethodOptions { Timeout = TimeSpan.FromSeconds(2) });
+                    if (outParams?["gmOutput"] == null) return false;
+                    ulong result = Convert.ToUInt64(outParams["gmOutput"]);
+                    bool ok = (result & 0xFF) == 0;
+                    if (ok) _consecutiveFailures = 0;
+                    return ok;
+                }
+                catch
+                {
+                    InvalidateCache();
+                    return false;
+                }
+            }
+        }
+
+        private bool SendGamingLedZoneMask(Color[] zones)
+        {
+            if (_testIo == null && _discovery?.Methods.Contains("SetGamingLED") != true)
+                return true; // Older chassis without SetGamingLED WMI method
+            var smbios172 = _testIo != null ? _discovery?.SmbiosType172Version : (_discovery?.SmbiosType172Version ?? CachedSmbiosType172.Value);
+            var catalogEntry = DynamicDeviceProfileCatalog.TryGetModel(Capabilities.Identity.NormalizedModel);
+            bool is2024Plus = catalogEntry?.Is2024PlusChassis == true || Capabilities.SupportsEcLogo;
+            int len = ResolveSetGamingLedPayloadLength(smbios172, is2024Plus);
+            byte[] payload = new byte[len];
+            payload[0] = 0x08;
+            byte mask = 0;
+            int count = Math.Min(zones.Length, Math.Min(Keyboard.ZoneCount, 4));
+            for (int z = 0; z < count; z++)
+            {
+                if (zones[z].R != 0 || zones[z].G != 0 || zones[z].B != 0)
+                    mask |= (byte)(1 << z);
+            }
+            payload[5] = mask;
+            return Write(HardwareFeature.Rgb, true, () => Acknowledged(SendGamingLedRaw(payload))).Accepted;
+        }
 
 
         private int? GetSensorReading(ulong sensorId)
@@ -751,7 +848,11 @@ namespace PredatorControlApp
             for (int i = 0; i < Keyboard.ZoneCount; i++)
                 _zoneColors[i] = Color.FromArgb(r, g, b);
 
-            QueueLightingTask(() => ApplyLightingModeCore(mode));
+            QueueLightingTask(() =>
+            {
+                if (mode == 0) Apply4ZoneLightingCore(0);
+                else ApplyLightingModeCore(mode);
+            });
         }
 
         public void SetSingleZoneColor(int zoneIndex, Color color, int mode = 0)
@@ -766,10 +867,9 @@ namespace PredatorControlApp
                 _lastB = _zoneColors[0].B;
                 QueueLightingTask(() =>
                 {
-                    if (mode == 0) // Static: update specific physical zone
+                    if (mode == 0) // Static: execute full 3-step sequence
                     {
-                        ApplyZoneLightingCore(zoneIndex, color);
-                        SyncLightingProfileIni();
+                        Apply4ZoneLightingCore(0);
                     }
                     else // Animated: color applies to entire keyboard
                     {
@@ -790,34 +890,19 @@ namespace PredatorControlApp
             {
                 _zoneColors[0] = color;
                 _lastR = color.R; _lastG = color.G; _lastB = color.B;
-                QueueLightingTask(() =>
-                {
-                    ApplyZoneLightingCore(0, color);
-                    ApplyLightingModeCore(mode);
-                });
             }
             else if (zoneIndex == 1)
             {
                 // Middle zone covers physical zones 2 and 3 simultaneously
                 _zoneColors[1] = color;
                 _zoneColors[2] = color;
-                QueueLightingTask(() =>
-                {
-                    ApplyZoneLightingCore(1, color);
-                    Thread.Sleep(30);
-                    ApplyZoneLightingCore(2, color);
-                    ApplyLightingModeCore(mode);
-                });
             }
             else if (zoneIndex == 2)
             {
                 _zoneColors[3] = color;
-                QueueLightingTask(() =>
-                {
-                    ApplyZoneLightingCore(3, color);
-                    ApplyLightingModeCore(mode);
-                });
             }
+            else return;
+            QueueLightingTask(() => Apply4ZoneLightingCore(mode));
         }
 
         private void ApplyZoneLightingCore(int zoneIndex, Color color)
@@ -893,6 +978,7 @@ namespace PredatorControlApp
         {
             if (!Keyboard.SupportsRgb || direction > 1) return;
             _direction = direction;
+            if (_lastMode == 0) return; // Direction does not apply to static mode.
             QueueLightingTask(() => ApplyLightingModeCore(_lastMode));
         }
 
@@ -903,33 +989,7 @@ namespace PredatorControlApp
             _lastMode = mode;
             for (int i = 0; i < Keyboard.ZoneCount; i++) _zoneColors[i] = c;
 
-            QueueLightingTask(() =>
-            {
-                byte[] payload = new byte[16];
-                payload[0] = (byte)(mode == 8 ? 0 : mode);
-                payload[1] = _speed;
-                payload[2] = (byte)(mode == 8 ? 0 : _brightness);
-                payload[3] = 0;
-                payload[4] = (byte)(_direction + 1);
-                payload[5] = c.R;
-                payload[6] = c.G;
-                payload[7] = c.B;
-                payload[8] = 0x03;
-                payload[9] = (byte)(mode == 8 ? 0 : 1);
-                if (!SendLedCommand(payload)) return;
-
-                if (mode == 0)
-                {
-                    Thread.Sleep(30);
-                    for (int z = 0; z < Keyboard.ZoneCount; z++)
-                    {
-                        ApplyZoneLightingCore(z, c);
-                        Thread.Sleep(30);
-                    }
-                }
-
-                SyncLightingProfileIni();
-            });
+            QueueLightingTask(() => Apply4ZoneLightingCore(mode));
         }
 
         public void SetStaticColor(byte r, byte g, byte b, byte brightness)
@@ -963,9 +1023,14 @@ namespace PredatorControlApp
         private void ApplyLightingModeCore(int mode)
         {
             if (!Keyboard.SupportsRgb || Keyboard.Effects?.Contains(mode) != true) return;
+            if (mode == 0)
+            {
+                Apply4ZoneLightingCore(0);
+                return;
+            }
             byte[] payload = new byte[16];
             payload[0] = (byte)(mode == 8 ? 0 : mode);
-            payload[1] = _speed;
+            payload[1] = (byte)(mode == 8 ? 0 : _speed);
             payload[2] = (byte)(mode == 8 ? 0 : _brightness);
             payload[3] = 0;
             payload[4] = (byte)(_direction + 1);
@@ -984,13 +1049,16 @@ namespace PredatorControlApp
         private void Apply4ZoneLightingCore(int mode)
         {
             if (!Keyboard.SupportsRgb || Keyboard.Effects?.Contains(mode) != true) return;
-            // 1. Send backlight mode & brightness configuration to controller first
+            // Step 1 (Static mode): Arm zone enable bitmask via SetGamingLED (SMBIOS Type-172 sized)
+            if (mode == 0 && !SendGamingLedZoneMask(_zoneColors)) return;
+
+            // Step 2: Send backlight mode & brightness configuration to controller
             byte[] payload = new byte[16];
             payload[0] = (byte)(mode == 8 ? 0 : mode);
-            payload[1] = _speed;
+            payload[1] = (byte)(mode is 0 or 8 ? 0 : _speed);
             payload[2] = (byte)(mode == 8 ? 0 : _brightness);
             payload[3] = 0;
-            payload[4] = (byte)(_direction + 1);
+            payload[4] = (byte)(mode == 0 ? 0 : _direction + 1);
             payload[5] = _zoneColors[0].R;
             payload[6] = _zoneColors[0].G;
             payload[7] = _zoneColors[0].B;
@@ -1000,13 +1068,13 @@ namespace PredatorControlApp
 
             if (mode == 0)
             {
-                // 2. In static 4-zone mode, apply individual physical zone colors AFTER SendLedCommand
+                // Step 3: In static 4-zone mode, apply individual physical zone colors AFTER SetGamingKBBacklight
                 // with OEM driver 30ms inter-zone sleep so the EC controller does NOT overwrite per-zone colors
-                Thread.Sleep(30);
+                if (_testIo == null) Thread.Sleep(30);
                 for (int z = 0; z < Keyboard.ZoneCount; z++)
                 {
                     ApplyZoneLightingCore(z, _zoneColors[z]);
-                    Thread.Sleep(30);
+                    if (_testIo == null) Thread.Sleep(30);
                 }
             }
 
@@ -1014,6 +1082,120 @@ namespace PredatorControlApp
         }
 
         public void SyncLightingProfileIni() { /* Firmware readback is unavailable; do not overwrite OEM profiles. */ }
+
+        #region Chassis / Rear Cover Logo Lighting (PHN18-71 eclogo)
+
+        private ChassisLogoState _lastChassisLogoState = new(false, ChassisLogoMode.Off, 0, 174, 255, 100, 1);
+
+        public ChassisLightingCapabilities ChassisLighting => Capabilities.ChassisLighting;
+        public bool SupportsChassisLogo => Capabilities.SupportsChassisLogo;
+
+        internal static byte MapChassisLogoBehaviorCode(ChassisLogoMode mode, bool enabled) => !enabled || mode == ChassisLogoMode.Off
+            ? (byte)0
+            : mode switch
+            {
+                ChassisLogoMode.Static => (byte)1,
+                ChassisLogoMode.Breathing => (byte)3,
+                ChassisLogoMode.Neon => (byte)4,
+                _ => (byte)0
+            };
+
+        internal static ChassisLogoMode MapBehaviorCodeToChassisLogoMode(byte realMode) => realMode switch
+        {
+            1 => ChassisLogoMode.Static,
+            3 => ChassisLogoMode.Breathing,
+            4 => ChassisLogoMode.Neon,
+            _ => ChassisLogoMode.Off
+        };
+
+        public HardwareOperationResult SetChassisLogo(bool enabled, ChassisLogoMode mode, Color color, byte brightness = 100, byte speed = 1)
+        {
+            bool valid = brightness <= 100 && speed <= 9 && Enum.IsDefined(mode);
+            return Write(HardwareFeature.ChassisLogo, valid, () =>
+            {
+                ChassisLogoMode effectiveMode = enabled ? mode : ChassisLogoMode.Off;
+                byte effectiveBrightness = effectiveMode == ChassisLogoMode.Off ? (byte)0 : brightness;
+                byte effectiveSpeed = effectiveMode is ChassisLogoMode.Static or ChassisLogoMode.Off
+                    ? (byte)0
+                    : Math.Clamp(speed, (byte)1, (byte)9);
+                byte realMode = MapChassisLogoBehaviorCode(effectiveMode, enabled);
+
+                ulong colorInput = 1UL
+                    | ((ulong)color.R << 8)
+                    | ((ulong)color.G << 16)
+                    | ((ulong)color.B << 24)
+                    | ((ulong)effectiveBrightness << 32)
+                    | ((ulong)effectiveSpeed << 40);
+
+                if (!SendCommand("SetGamingLEDColor", colorInput).success)
+                    return new("failed", "EC Logo color command (SetGamingLEDColor) failed.", "wmi-command-rejected", HardwareFeature.ChassisLogo);
+
+                ulong behaviorInput = ((ulong)realMode << 16) | 1UL;
+                if (!SendCommand("SetGamingLEDBehavior", behaviorInput).success)
+                    return new("failed", "EC Logo behavior command (SetGamingLEDBehavior) failed.", "wmi-command-rejected", HardwareFeature.ChassisLogo);
+
+                if (_testIo == null) Thread.Sleep(30);
+
+                _lastChassisLogoState = new(enabled && effectiveMode != ChassisLogoMode.Off, effectiveMode, color.R, color.G, color.B, effectiveBrightness, effectiveSpeed);
+
+                if (Capabilities.ChassisLighting.CanVerify)
+                {
+                    var readback = GetChassisLogoState();
+                    if (readback != null && readback.Mode == effectiveMode)
+                        return new("confirmed", "Chassis logo lighting state confirmed by hardware.", "confirmed", HardwareFeature.ChassisLogo);
+                }
+
+                return new("unverified", "Chassis logo lighting command acknowledged; firmware readback is unavailable.", "readback-unavailable", HardwareFeature.ChassisLogo);
+            });
+        }
+
+        public bool SetChassisLogoOn(Color color, byte brightness = 100) =>
+            SetChassisLogo(true, _lastChassisLogoState.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : _lastChassisLogoState.Mode,
+                color, brightness, _lastChassisLogoState.Speed).Accepted;
+
+        public bool SetChassisLogoOff() =>
+            SetChassisLogo(false, ChassisLogoMode.Off,
+                Color.FromArgb(_lastChassisLogoState.Red, _lastChassisLogoState.Green, _lastChassisLogoState.Blue),
+                0, 0).Accepted;
+
+        public bool SetChassisLogoColor(Color color, byte brightness = 100) =>
+            SetChassisLogo(true, _lastChassisLogoState.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : _lastChassisLogoState.Mode,
+                color, brightness, _lastChassisLogoState.Speed).Accepted;
+
+        public bool SetChassisLogoBrightness(byte brightness) =>
+            SetChassisLogo(brightness > 0, brightness > 0 ? (_lastChassisLogoState.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : _lastChassisLogoState.Mode) : ChassisLogoMode.Off,
+                Color.FromArgb(_lastChassisLogoState.Red, _lastChassisLogoState.Green, _lastChassisLogoState.Blue),
+                brightness, _lastChassisLogoState.Speed).Accepted;
+
+        public bool SetChassisLogoMode(ChassisLogoMode mode, Color color, byte brightness = 100, byte speed = 1) =>
+            SetChassisLogo(mode != ChassisLogoMode.Off, mode, color, brightness, speed).Accepted;
+
+        public ChassisLogoState? GetChassisLogoState()
+        {
+            if (!Capabilities.ChassisLighting.Supported) return null;
+            if (!Capabilities.ChassisLighting.CanVerify) return _lastChassisLogoState;
+
+            var (behaviorOk, behaviorOut) = ReadGamingWmi("GetGamingLEDBehavior", 1UL);
+            if (!behaviorOk) return null;
+            byte realMode = (byte)((behaviorOut >> 16) & 0xFF);
+            var mode = MapBehaviorCodeToChassisLogoMode(realMode);
+
+            var (colorOk, colorOut) = ReadGamingWmi("GetGamingLEDColor", 1UL);
+            if (!colorOk)
+            {
+                return new(mode != ChassisLogoMode.Off, mode, _lastChassisLogoState.Red, _lastChassisLogoState.Green, _lastChassisLogoState.Blue,
+                    _lastChassisLogoState.Brightness, _lastChassisLogoState.Speed);
+            }
+
+            byte r = (byte)((colorOut >> 8) & 0xFF);
+            byte g = (byte)((colorOut >> 16) & 0xFF);
+            byte b = (byte)((colorOut >> 24) & 0xFF);
+            byte brightness = Math.Min((byte)((colorOut >> 32) & 0xFF), (byte)100);
+            byte speed = Math.Min((byte)((colorOut >> 40) & 0xFF), (byte)9);
+            return new(mode != ChassisLogoMode.Off, mode, r, g, b, brightness, speed);
+        }
+
+        #endregion
 
 
         #endregion
@@ -1245,33 +1427,42 @@ namespace PredatorControlApp
 
         /// <summary>
         /// [TRIGGER]     : User toggles "Power-off USB Charging" and selects safety cutoff percentage
-        /// [HARDWARE I/O]: Calls SetGamingMiscSetting (0x0C/0x0D) and APGeAction.SetFunction(0x04), and safely syncs settings.json
+        /// [HARDWARE I/O]: Single-transport dispatch via APGeAction.SetFunction(0x04) when readable, or SetGamingMiscSetting (0x0C/0x0D)
         /// [EFFECT]      : Embedded Controller energizes designated high-power USB port while laptop is off/sleeping
         /// </summary>
         public bool SetUsbCharging(bool enable, int cutoffPercent = 10) => Write(HardwareFeature.UsbCharging,
             cutoffPercent is 10 or 20 or 30, () =>
             {
-                bool state = SendCommand("SetGamingMiscSetting", ((enable ? 1UL : 0UL) << 32) | 0x0CUL).success;
-                if (enable)
+                if (_testIo != null)
+                {
+                    bool testState = SendCommand("SetGamingMiscSetting", ((enable ? 1UL : 0UL) << 32) | 0x0CUL).success;
+                    if (testState && enable)
+                        SendCommand("SetGamingMiscSetting", ((ulong)cutoffPercent << 32) | 0x0DUL);
+                    return Acknowledged(testState);
+                }
+
+                // Single-selected-protocol rule: prefer APGeAction when readable (supports readback), otherwise WMI SetGamingMiscSetting.
+                if (TryGetApgeUsbCharging().HasValue)
+                {
+                    bool apgeOk = TrySetApgeUsbCharging(enable, cutoffPercent);
+                    if (!apgeOk)
+                        return new("failed", "Hardware command failed. State and saved preference were not confirmed.");
+                    TrySyncQuickAccessUsbCharging(enable, cutoffPercent);
+                    bool? readback = TryGetApgeUsbCharging();
+                    return readback == enable
+                        ? new("confirmed", "USB charging state confirmed by hardware.")
+                        : new("unverified", "Command acknowledged; firmware state readback is unavailable.");
+                }
+
+                bool wmiState = SendCommand("SetGamingMiscSetting", ((enable ? 1UL : 0UL) << 32) | 0x0CUL).success;
+                if (wmiState && enable)
                 {
                     // Optional cutoff threshold; do not fail master state if EC does not expose 0x0D.
                     SendCommand("SetGamingMiscSetting", ((ulong)cutoffPercent << 32) | 0x0DUL);
                 }
-
-                if (_testIo != null)
-                    return Acknowledged(state);
-
-                bool apgeOk = TrySetApgeUsbCharging(enable, cutoffPercent);
-                if (state || apgeOk)
+                if (wmiState)
                 {
                     TrySyncQuickAccessUsbCharging(enable, cutoffPercent);
-                }
-                bool finalOk = state || apgeOk;
-                if (finalOk)
-                {
-                    bool? readback = TryGetApgeUsbCharging();
-                    if (readback == enable)
-                        return new("confirmed", "USB charging state confirmed by hardware.");
                     return new("unverified", "Command acknowledged; firmware state readback is unavailable.");
                 }
                 return new("failed", "Hardware command failed. State and saved preference were not confirmed.");
@@ -1533,7 +1724,7 @@ namespace PredatorControlApp
 
         /// <summary>
         /// [TRIGGER]     : User toggles "Lock Windows &amp; Menu Keys" in UI, Tray, Jelli, or GameSync
-        /// [HARDWARE I/O]: Dispatches EC keyboard lock via SetGamingRgbKb, OEM Agent WIN_KEY, and APGeAction.SetFunction(2)
+        /// [HARDWARE I/O]: Single-transport dispatch via OEM Agent WIN_KEY (when AASSvc active), APGeAction.SetFunction(2), or SetGamingRgbKb
         /// [EFFECT]      : Locks/unlocks physical Windows &amp; Menu keys in keyboard controller firmware
         /// </summary>
         public bool SetWinKeyLock(bool lockKeys)
@@ -1545,13 +1736,19 @@ namespace PredatorControlApp
                 if (_testIo != null)
                     return Acknowledged(SendCommand("SetGamingRgbKb", packed).success);
 
-                bool agentOk = false;
-                try { agentOk = AcerAgentClient.SetWinKeyLockAsync(lockKeys).GetAwaiter().GetResult(); }
-                catch { }
+                // Single-selected-protocol rule: dispatch on one resolved transport without redundant multi-transport writes.
+                if (Capabilities.Services.TryGetValue("AASSvc", out var aas) && aas is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true })
+                {
+                    bool agentOk = false;
+                    try { agentOk = AcerAgentClient.SetWinKeyLockAsync(lockKeys).GetAwaiter().GetResult(); }
+                    catch { }
+                    return Acknowledged(agentOk);
+                }
 
-                bool apgeOk = !agentOk && TrySetApgeWinKey(lockKeys);
-                bool wmiOk = SendWinKeyRgbKb(val, packed);
-                return Acknowledged(agentOk || apgeOk || wmiOk);
+                if (_discovery?.KeyboardConfigurationReadable == true && TrySetApgeWinKey(lockKeys))
+                    return Acknowledged(true);
+
+                return Acknowledged(SendWinKeyRgbKb(val, packed));
             }).Accepted;
         }
 

@@ -178,6 +178,25 @@ public partial class Form1
         }
     }
 
+    internal static string FormatCapabilityStatusExplanation(CapabilityStatus status, string? evidence = null, string? restrictionCode = null)
+    {
+        string prefix = status switch
+        {
+            CapabilityStatus.Supported => "Supported",
+            CapabilityStatus.RestrictedByPowerState => "Restricted by power state (connect AC power or change power mode)",
+            CapabilityStatus.RestrictedByFirmware => "Restricted by firmware / BIOS settings",
+            CapabilityStatus.TemporarilyUnavailable => "Temporarily unavailable (required service or interface offline)",
+            CapabilityStatus.NotYetVerified => "Not yet verified on this hardware",
+            CapabilityStatus.Unknown => "Hardware capability unknown",
+            _ => "Not supported on this model"
+        };
+        if (string.IsNullOrWhiteSpace(evidence))
+            return string.IsNullOrWhiteSpace(restrictionCode) ? prefix : $"{prefix} [{restrictionCode}]";
+        return string.IsNullOrWhiteSpace(restrictionCode)
+            ? $"{prefix}: {evidence}"
+            : $"{prefix} [{restrictionCode}]: {evidence}";
+    }
+
     private void ApplyCapabilityUi()
     {
         var caps = _wmi.Capabilities;

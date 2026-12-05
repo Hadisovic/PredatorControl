@@ -10,9 +10,39 @@ export interface Control {
 }
 export interface MenuItem { id: string; label: string; enabled: boolean; checked: boolean; children: MenuItem[] }
 export interface OperationResult {status: 'confirmed' | 'failed' | 'unverified'; message: string}
+export type CapabilityStatus =
+  | 'supported'
+  | 'unsupported'
+  | 'unknown'
+  | 'unavailable'
+  | 'temporarilyUnavailable'
+  | 'restrictedByPowerState'
+  | 'restrictedByFirmware'
+  | 'notYetVerified'
+
 export interface CapabilityEvidence {
-  status: 'supported' | 'unsupported' | 'unknown' | 'unavailable'; backend: string; evidence: string;
-  requiredService: string | null; writable: boolean; canVerify: boolean; canWrite: boolean
+  status: CapabilityStatus; backend: string; evidence: string;
+  requiredService: string | null; writable: boolean; canVerify: boolean; canWrite: boolean;
+  restrictionCode?: string | null;
+}
+
+export interface ChassisLogoState {
+  enabled: boolean; mode: 'static' | 'breathing' | 'neon' | 'off';
+  red: number; green: number; blue: number; brightness: number; speed: number;
+}
+
+export interface ChassisLighting {
+  supported: boolean;
+  status: CapabilityStatus;
+  statusExplanation: string;
+  kind: 'none' | 'ecLogo' | 'lightbar' | 'hidLogo';
+  supportedModes: ('static' | 'breathing' | 'neon' | 'off')[];
+  supportsColor: boolean;
+  supportsBrightness: boolean;
+  supportsSpeed: boolean;
+  canVerify: boolean;
+  evidence: string;
+  state: ChassisLogoState | null;
 }
 export interface DeviceIdentity {
   manufacturer: string; model: string; normalizedModel: string; family: string; sku: string;
@@ -27,6 +57,7 @@ export interface State {
   identity?: DeviceIdentity; compatibility?: Compatibility; lastOperation?: OperationResult | null;
   device?: string; theme?: 'PredatorTeal' | 'NitroCrimson' | 'OledBlack';
   keyboard?: {kind: 'unknown' | 'binary' | 'rgb' | 'none'; supportsRgb: boolean; zoneCount?: number; effects?: number[]; fixedColor?: string | null; supportsBrightness: boolean; supportsEffectSpeed?: boolean; supportsPower?: boolean; supportsIdleTimeout?: boolean; evidence: string; notice: string};
+  chassisLighting?: ChassisLighting;
   telemetry: Record<string, number | boolean | null> | null; powerMode: string; fanMode: string; gpuMode: string;
   gpuNotice: string; fps: number | null; overlay: boolean; overlayMode?: 'light' | 'default' | 'full' | 'complete'; overlayScale?: number;
   powerPlanNotice?: string | null; powerNotice?: string | null;

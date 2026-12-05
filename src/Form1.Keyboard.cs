@@ -6,6 +6,20 @@ public partial class Form1
 {
     private PredatorToggle? _switchKeyboardPower;
     private Label? _lblKeyboardPower;
+    private PredatorToggle? _switchChassisLogo;
+    private PredatorDropDown? _cboChassisLogoMode;
+    private PredatorButton? _btnChassisLogoColor;
+    private PredatorSlider? _chassisLogoBrightnessSlider;
+    private PredatorSlider? _chassisLogoSpeedSlider;
+    private Label? _lblChassisLogoToggle;
+    private Label? _lblChassisLogoMode;
+    private Label? _lblChassisLogoBrightness;
+    private Label? _lblChassisLogoSpeed;
+    private Label? _lblChassisLogoStatus;
+    private ChassisLogoMode[] _chassisLogoModeValues = [ChassisLogoMode.Static];
+    private Color _chassisLogoColor = Color.FromArgb(0, 229, 255);
+    private bool _updatingChassisLogo;
+    private bool _chassisLogoBusy;
     private bool _restoringLighting = true;
     private bool _updatingKeyboard;
     private bool _keyboardBusy;
@@ -13,13 +27,17 @@ public partial class Form1
     private string? _keyboardUiSignature;
     private Label? _lblKeyboardEvidence;
 
-    private static string KeyboardUiSignature(KeyboardControlProjection projection) =>
-        $"{projection.Rgb}|{projection.ZoneCount}|{string.Join(',', projection.Effects)}|{projection.Power}|{projection.Brightness}|{projection.EffectSpeed}|{projection.IdleTimeout}|{projection.FixedColor}";
+    private static string KeyboardUiSignature(KeyboardControlProjection projection, HardwareCapabilities capabilities)
+    {
+        var logoStatus = capabilities.Results.GetValueOrDefault(HardwareFeature.ChassisLogo)?.Status ?? CapabilityStatus.Unsupported;
+        var logoModes = string.Join(',', capabilities.ChassisLighting.SupportedModes.Select(m => (int)m));
+        return $"{projection.Rgb}|{projection.ZoneCount}|{string.Join(',', projection.Effects)}|{projection.Power}|{projection.Brightness}|{projection.EffectSpeed}|{projection.IdleTimeout}|{projection.FixedColor}|{capabilities.SupportsChassisLogo}|{capabilities.ChassisLighting.Kind}|{logoModes}|{logoStatus}";
+    }
 
     private void RefreshKeyboardCapabilityUi(HardwareCapabilities capabilities)
     {
         var projection = KeyboardControlProjection.From(capabilities);
-        string signature = KeyboardUiSignature(projection);
+        string signature = KeyboardUiSignature(projection, capabilities);
         if (_keyboardUiSignature == null) _keyboardUiSignature = signature;
         if (_keyboardUiSignature != signature && _tabPanels[2] != null)
         {
@@ -40,6 +58,9 @@ public partial class Form1
                 Array.Clear(_btnPresetColors);
                 _switchKeyboardPower = null; _switchBacklight30s = null!;
                 _lblKeyboardPower = _lblKeyboardEvidence = null; _lblBacklight30s = null!;
+                _switchChassisLogo = null; _cboChassisLogoMode = null; _btnChassisLogoColor = null;
+                _chassisLogoBrightnessSlider = null; _chassisLogoSpeedSlider = null;
+                _lblChassisLogoToggle = _lblChassisLogoMode = _lblChassisLogoBrightness = _lblChassisLogoSpeed = _lblChassisLogoStatus = null;
                 _lblBrightHdr = null!; _lblSpeedHdr = null!;
                 _btnAllZones = _btnCustomColor = null!;
                 _btnSaveRgbProfile = _btnNewRgbProfile = _btnDeleteRgbProfile = null!;
@@ -57,6 +78,7 @@ public partial class Form1
         }
         if (_lblKeyboardEvidence != null) _lblKeyboardEvidence.Text = projection.Explanation;
         UpdateKeyboardSwitches();
+        UpdateChassisLogoUi(capabilities);
     }
 
     private static void PersistKeyboardSetting(string name, int value)
@@ -158,5 +180,124 @@ public partial class Form1
                 result.Confirmed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
         catch (Exception ex) { if (!IsDisposed) Program.Report(ex, false); }
+    }
+
+    private ChassisLogoMode SelectedChassisLogoMode =>
+        _cboChassisLogoMode != null && _cboChassisLogoMode.SelectedIndex >= 0 && _cboChassisLogoMode.SelectedIndex < _chassisLogoModeValues.Length
+            ? _chassisLogoModeValues[_cboChassisLogoMode.SelectedIndex]
+            : ChassisLogoMode.Static;
+
+    private static string FormatChassisLogoModeName(ChassisLogoMode mode) => mode switch
+    {
+        ChassisLogoMode.Static => "Static",
+        ChassisLogoMode.Breathing => "Breathing",
+        ChassisLogoMode.Neon => "Neon",
+        ChassisLogoMode.Off => "Off",
+        _ => mode.ToString()
+    };
+
+    private void UpdateChassisLogoUi(HardwareCapabilities? capabilities = null)
+    {
+        var caps = capabilities ?? _wmi.Capabilities;
+        bool supported = caps.SupportsChassisLogo;
+        var evidence = caps.Results.GetValueOrDefault(HardwareFeature.ChassisLogo);
+        var state = supported ? _wmi.GetChassisLogoState() : null;
+
+        _updatingChassisLogo = true;
+        try
+        {
+            if (_switchChassisLogo != null)
+            {
+                _switchChassisLogo.Visible = supported;
+                _switchChassisLogo.Enabled = supported && !_chassisLogoBusy;
+                if (state != null) _switchChassisLogo.Checked = state.Enabled;
+            }
+            if (_cboChassisLogoMode != null)
+            {
+                _cboChassisLogoMode.Visible = supported;
+                _cboChassisLogoMode.Enabled = supported && !_chassisLogoBusy;
+                if (state != null)
+                {
+                    int idx = Array.IndexOf(_chassisLogoModeValues, state.Mode);
+                    if (idx >= 0) _cboChassisLogoMode.SelectedIndex = idx;
+                }
+            }
+            if (state != null)
+            {
+                _chassisLogoColor = Color.FromArgb(state.Red, state.Green, state.Blue);
+            }
+            var activeMode = state?.Mode ?? SelectedChassisLogoMode;
+            bool colorRelevant = supported && caps.ChassisLighting.SupportsColor && activeMode is not (ChassisLogoMode.Neon or ChassisLogoMode.Off);
+            if (_btnChassisLogoColor != null)
+            {
+                _btnChassisLogoColor.Visible = supported && caps.ChassisLighting.SupportsColor;
+                _btnChassisLogoColor.Enabled = colorRelevant && !_chassisLogoBusy;
+                _btnChassisLogoColor.ColorIndicator = _chassisLogoColor;
+            }
+            if (_chassisLogoBrightnessSlider != null && _lblChassisLogoBrightness != null)
+            {
+                _chassisLogoBrightnessSlider.Visible = _lblChassisLogoBrightness.Visible = supported && caps.ChassisLighting.SupportsBrightness;
+                _chassisLogoBrightnessSlider.Enabled = supported && caps.ChassisLighting.SupportsBrightness && !_chassisLogoBusy;
+                if (state != null)
+                    _chassisLogoBrightnessSlider.Value = Math.Clamp(state.Brightness, _chassisLogoBrightnessSlider.Minimum, _chassisLogoBrightnessSlider.Maximum);
+                _lblChassisLogoBrightness.Text = $"LOGO BRIGHTNESS: {_chassisLogoBrightnessSlider.Value}%";
+            }
+            if (_chassisLogoSpeedSlider != null && _lblChassisLogoSpeed != null)
+            {
+                bool showSpeed = supported && caps.ChassisLighting.SupportsSpeed;
+                _chassisLogoSpeedSlider.Visible = _lblChassisLogoSpeed.Visible = showSpeed;
+                _chassisLogoSpeedSlider.Enabled = showSpeed && activeMode is ChassisLogoMode.Breathing or ChassisLogoMode.Neon && !_chassisLogoBusy;
+                if (state != null && state.Speed >= 1)
+                    _chassisLogoSpeedSlider.Value = Math.Clamp(state.Speed, _chassisLogoSpeedSlider.Minimum, _chassisLogoSpeedSlider.Maximum);
+                _lblChassisLogoSpeed.Text = $"LOGO SPEED: {_chassisLogoSpeedSlider.Value}";
+            }
+            if (_lblChassisLogoStatus != null)
+            {
+                if (!supported)
+                {
+                    _lblChassisLogoStatus.Text = FormatCapabilityStatusExplanation(
+                        evidence?.Status ?? CapabilityStatus.Unsupported,
+                        evidence?.Evidence ?? caps.ChassisLighting.Evidence,
+                        evidence?.RestrictionCode);
+                }
+                else if (state != null)
+                {
+                    string verifyTag = caps.ChassisLighting.CanVerify ? "Verified" : "Unverified readback";
+                    string hex = $"#{state.Red:X2}{state.Green:X2}{state.Blue:X2}";
+                    _lblChassisLogoStatus.Text = state.Enabled
+                        ? $"State: On · {FormatChassisLogoModeName(state.Mode)} · {hex} · {state.Brightness}% ({verifyTag})"
+                        : $"State: Off ({verifyTag})";
+                }
+                else
+                {
+                    _lblChassisLogoStatus.Text = caps.ChassisLighting.Evidence;
+                }
+            }
+        }
+        finally { _updatingChassisLogo = false; }
+    }
+
+    private async Task ApplyChassisLogoFromClassicAsync(bool enabled, ChassisLogoMode mode, Color color, byte brightness, byte speed)
+    {
+        if (!_wmi.Capabilities.SupportsChassisLogo || _chassisLogoBusy) return;
+        _chassisLogoBusy = true;
+        UpdateChassisLogoUi();
+        try
+        {
+            var result = await Task.Run(() => _wmi.SetChassisLogo(enabled, mode, color, brightness, speed));
+            if (!IsDisposed)
+            {
+                UpdateChassisLogoUi();
+                if (_lblChassisLogoStatus != null && !string.IsNullOrWhiteSpace(result.Message))
+                    _lblChassisLogoStatus.Text = result.Message;
+                _jelli?.PublishState();
+            }
+        }
+        catch (Exception ex) { if (!IsDisposed) Program.Report(ex, false); }
+        finally
+        {
+            _chassisLogoBusy = false;
+            if (!IsDisposed) UpdateChassisLogoUi();
+        }
     }
 }

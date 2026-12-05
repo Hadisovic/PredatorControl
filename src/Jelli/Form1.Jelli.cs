@@ -247,6 +247,97 @@ public partial class Form1 : IJelliBackend
         if (keyboardUi.IdleTimeout) rgb.Add(new("keyboard.timeout", "Turn off after 30 seconds of inactivity", "toggle", _wmi.KeyboardControl.State.IdleTimeout, !_keyboardBusy));
             sections.Add(new("rgb", "Keyboard light", rgb.ToArray()));
         }
+
+        var chassisLogoEvidence = capabilities.Results.GetValueOrDefault(HardwareFeature.ChassisLogo);
+        var chassisLogoState = capabilities.SupportsChassisLogo
+            ? (_wmi.GetChassisLogoState() ?? new ChassisLogoState(false, ChassisLogoMode.Off, _chassisLogoColor.R, _chassisLogoColor.G, _chassisLogoColor.B, 100, 1))
+            : null;
+        if (capabilities.SupportsChassisLogo && chassisLogoState != null)
+        {
+            var lighting = capabilities.ChassisLighting;
+            var logoControls = new List<JelliControl>();
+            ChassisLogoState CurrentLogo() => _wmi.GetChassisLogoState() ?? chassisLogoState;
+            void ApplyLogoFromJelli(bool enabled, ChassisLogoMode mode, Color color, byte brightness, byte speed)
+            {
+                if (!_wmi.Capabilities.SupportsChassisLogo)
+                    throw new InvalidOperationException("Rear logo lighting is unavailable.");
+                var result = _wmi.SetChassisLogo(enabled, mode, color, brightness, speed);
+                if (!result.Accepted)
+                    throw new InvalidOperationException(result.Message);
+                if (InvokeRequired) BeginInvoke(new Action(() => UpdateChassisLogoUi()));
+                else UpdateChassisLogoUi();
+            }
+
+            _jelliActions["chassisLogo.enabled"] = d =>
+            {
+                bool enabled = d.GetBoolean();
+                var cur = CurrentLogo();
+                var mode = enabled && cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : (enabled ? cur.Mode : ChassisLogoMode.Off);
+                ApplyLogoFromJelli(enabled, mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), enabled ? Math.Max((byte)1, cur.Brightness) : (byte)0, Math.Clamp(cur.Speed, (byte)1, (byte)9));
+            };
+            logoControls.Add(new("chassisLogo.enabled", "Rear logo lighting", "toggle", chassisLogoState.Enabled, !_chassisLogoBusy));
+
+            var modes = lighting.SupportedModes.Count > 0
+                ? lighting.SupportedModes
+                : [ChassisLogoMode.Static, ChassisLogoMode.Breathing, ChassisLogoMode.Neon, ChassisLogoMode.Off];
+            _jelliActions["chassisLogo.mode"] = d =>
+            {
+                int raw = d.GetInt32();
+                if (!Enum.IsDefined(typeof(ChassisLogoMode), raw) || !modes.Contains((ChassisLogoMode)raw))
+                    throw new ArgumentException("Unsupported rear logo mode.");
+                var mode = (ChassisLogoMode)raw;
+                var cur = CurrentLogo();
+                bool enabled = mode != ChassisLogoMode.Off;
+                ApplyLogoFromJelli(enabled, mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), enabled ? Math.Max((byte)1, cur.Brightness) : (byte)0, Math.Clamp(cur.Speed, (byte)1, (byte)9));
+            };
+            logoControls.Add(new("chassisLogo.mode", "Effect", "select", (int)chassisLogoState.Mode, !_chassisLogoBusy,
+                Choices: modes.Select(m => new JelliChoice(FormatChassisLogoModeName(m), (int)m)).ToArray()));
+
+            if (lighting.SupportsColor)
+            {
+                _jelliActions["chassisLogo.color"] = d =>
+                {
+                    var text = d.GetString() ?? "";
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$"))
+                        throw new ArgumentException("Invalid RGB color.");
+                    var cur = CurrentLogo();
+                    var mode = cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : cur.Mode;
+                    ApplyLogoFromJelli(true, mode, ColorTranslator.FromHtml(text), Math.Max((byte)1, cur.Brightness), Math.Clamp(cur.Speed, (byte)1, (byte)9));
+                };
+                string hex = $"#{chassisLogoState.Red:X2}{chassisLogoState.Green:X2}{chassisLogoState.Blue:X2}";
+                bool colorEnabled = !_chassisLogoBusy && chassisLogoState.Mode is not (ChassisLogoMode.Neon or ChassisLogoMode.Off);
+                logoControls.Add(new("chassisLogo.color", "Logo color", "color", hex, colorEnabled));
+            }
+
+            if (lighting.SupportsBrightness)
+            {
+                _jelliActions["chassisLogo.brightness"] = d =>
+                {
+                    int b = d.GetInt32();
+                    if (b < 0 || b > 100) throw new ArgumentException("Brightness outside valid range.");
+                    var cur = CurrentLogo();
+                    bool enabled = b > 0 && cur.Mode != ChassisLogoMode.Off;
+                    var mode = b > 0 && cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : (b == 0 ? ChassisLogoMode.Off : cur.Mode);
+                    ApplyLogoFromJelli(enabled, mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), (byte)b, Math.Clamp(cur.Speed, (byte)1, (byte)9));
+                };
+                logoControls.Add(new("chassisLogo.brightness", "Brightness", "range", chassisLogoState.Brightness, !_chassisLogoBusy, Min: 0, Max: 100));
+            }
+
+            if (lighting.SupportsSpeed)
+            {
+                _jelliActions["chassisLogo.speed"] = d =>
+                {
+                    int s = d.GetInt32();
+                    if (s < 1 || s > 9) throw new ArgumentException("Speed outside valid range.");
+                    var cur = CurrentLogo();
+                    ApplyLogoFromJelli(cur.Mode != ChassisLogoMode.Off, cur.Mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), cur.Brightness, (byte)s);
+                };
+                bool speedEnabled = !_chassisLogoBusy && chassisLogoState.Mode is ChassisLogoMode.Breathing or ChassisLogoMode.Neon;
+                logoControls.Add(new("chassisLogo.speed", "Effect speed", "range", Math.Clamp((int)chassisLogoState.Speed, 1, 9), speedEnabled, Min: 1, Max: 9));
+            }
+
+            sections.Add(new("chassisLogo", "Rear Logo / Chassis Lighting", logoControls.ToArray()));
+        }
         _jelliActions["overlay.mode"] = d => {
             string m = d.GetString() ?? "default";
             OverlayMode mode = m.ToLowerInvariant() switch { "light" => OverlayMode.Light, "full" => OverlayMode.Full, "complete" => OverlayMode.Complete, _ => OverlayMode.Default };
@@ -332,6 +423,22 @@ public partial class Form1 : IJelliBackend
                 evidence = _wmi.Keyboard.Evidence,
                 notice = _keyboardNotice ?? "Startup preserves your firmware lighting until you save a compatible preference.",
                 state = _wmi.KeyboardControl.State,
+            },
+            chassisLighting = new {
+                supported = capabilities.SupportsChassisLogo,
+                status = chassisLogoEvidence?.Status ?? CapabilityStatus.Unsupported,
+                statusExplanation = FormatCapabilityStatusExplanation(
+                    chassisLogoEvidence?.Status ?? CapabilityStatus.Unsupported,
+                    chassisLogoEvidence?.Evidence ?? capabilities.ChassisLighting.Evidence,
+                    chassisLogoEvidence?.RestrictionCode),
+                kind = capabilities.ChassisLighting.Kind,
+                supportedModes = capabilities.ChassisLighting.SupportedModes,
+                supportsColor = capabilities.ChassisLighting.SupportsColor,
+                supportsBrightness = capabilities.ChassisLighting.SupportsBrightness,
+                supportsSpeed = capabilities.ChassisLighting.SupportsSpeed,
+                canVerify = capabilities.ChassisLighting.CanVerify,
+                evidence = capabilities.ChassisLighting.Evidence,
+                state = chassisLogoState,
             },
             doubleClickMs = SystemInformation.DoubleClickTime,
             gameSyncStatus = _lblGameSyncStatus?.Text ?? "",

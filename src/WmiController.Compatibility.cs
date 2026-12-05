@@ -351,6 +351,26 @@ public partial class WmiController
         }
     }
 
+    private (bool success, ulong output) ReadGamingWmi(string method, ulong input)
+    {
+        if (_testIo != null) return _testIo.ReadWmi(method, input);
+        lock (_lock)
+        {
+            try
+            {
+                var obj = GetWmiObject();
+                if (obj == null) return (false, 0);
+                using var inParams = obj.GetMethodParameters(method);
+                inParams["gmInput"] = input;
+                using var outParams = obj.InvokeMethod(method, inParams, new InvokeMethodOptions { Timeout = TimeSpan.FromSeconds(2) });
+                if (outParams?["gmOutput"] == null) return (false, 0);
+                ulong result = Convert.ToUInt64(outParams["gmOutput"]);
+                return ((result & 0xFF) == 0, result);
+            }
+            catch { InvalidateCache(); return (false, 0); }
+        }
+    }
+
     // Read-only BatteryControl protocol; service/registry presence is never evidence of support.
     private static bool TryReadBatteryLimit(out bool? enabled)
     {
@@ -406,6 +426,15 @@ public partial class WmiController
             "SetGamingRgbKb" => HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-wmi-rgb") ||
                 (HardwareWriteGate.InScope(HardwareFeature.WinKey, "acer-wmi-winkey") &&
                  input is 0xFC00000000000003UL or 0xF900000000000303UL),
+            "SetGamingLEDColor" => HardwareWriteGate.InScope(HardwareFeature.ChassisLogo, "acer-wmi-eclogo") &&
+                (input & 0xFFUL) == 0x01UL &&
+                ((input >> 32) & 0xFFUL) <= 100UL &&
+                ((input >> 40) & 0xFFUL) <= 9UL &&
+                (input >> 48) == 0UL,
+            "SetGamingLEDBehavior" => HardwareWriteGate.InScope(HardwareFeature.ChassisLogo, "acer-wmi-eclogo") &&
+                (input & 0xFFFFUL) == 0x0001UL &&
+                ((input >> 16) & 0xFFUL) is 0 or 1 or 3 or 4 &&
+                (input >> 24) == 0UL,
             "SetGamingMiscSetting" => (input & 0xFFFFFFFFUL) switch
             {
                 0x10 => HardwareWriteGate.InScope(HardwareFeature.LcdOverdrive, "acer-wmi-misc"),

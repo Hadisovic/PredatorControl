@@ -9,8 +9,19 @@ namespace PredatorControlApp;
 
 public enum AcerChassisFamily { Predator, Nitro, GenericAcer, Unsupported }
 public enum DeviceFamily { Unsupported, UnknownAcer, PredatorHelios, PredatorHeliosNeo, PredatorTriton, Nitro5, NitroV, Nitro }
-public enum CapabilityStatus { Supported, Unsupported, Unknown, Unavailable }
-public enum HardwareFeature { Power, FanAuto, FanMax, FanManual, FanCurve, AuxFan, CoolBoost, KeyboardPower, KeyboardTimeout, Rgb, BatteryLimit, GpuMux, LcdOverdrive, BootSound, UsbCharging, WinKey, PerformanceKey }
+public enum CapabilityStatus
+{
+    Supported,
+    Unsupported,
+    Unknown,
+    TemporarilyUnavailable,
+    RestrictedByPowerState,
+    RestrictedByFirmware,
+    NotYetVerified,
+    Unavailable = TemporarilyUnavailable
+}
+public enum ConfidenceLevel { None, Low, Medium, High }
+public enum HardwareFeature { Power, FanAuto, FanMax, FanManual, FanCurve, AuxFan, CoolBoost, KeyboardPower, KeyboardTimeout, Rgb, BatteryLimit, GpuMux, LcdOverdrive, BootSound, UsbCharging, WinKey, PerformanceKey, GpuOverclock, TrueHarmony, Lightbar, ChassisLogo, MagKey }
 
 [Flags]
 public enum AcerFeature : uint
@@ -44,7 +55,7 @@ public sealed record DeviceIdentity
     {
         get
         {
-            var models = Regex.Matches(Clean(Model) + " " + Clean(ProductName), @"\b(?:PHN|PH3D|PH|PTN|PTX|PT|ANV|AN)\d{2,3}-\d{2}S?(?![0-9A-Za-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            var models = Regex.Matches(Clean(Model) + " " + Clean(ProductName), @"\b(?:PHN|PH3D|PH|PTN|PTX|PT|ANV|AN|PO\d?|N\d{2})\d{0,3}S?-\d{2,3}S?T?(?![0-9A-Za-z])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
                 .Select(m => m.Value.ToUpperInvariant()).Distinct().ToArray();
             return models.Length == 1 ? models[0] : ""; // Contradictory fields cannot select firmware.
         }
@@ -120,8 +131,22 @@ public static class FanCurveSafety
 
 public sealed record ServiceEvidence(string Name, bool Exists, bool Running, bool Trusted, bool InterfaceWorking = false,
     string? Version = null, string? BinarySha256 = null, uint ProcessId = 0, string? ProtocolBinarySha256 = null);
+public sealed record EvidenceRecord(string Source, string Check, string ObservedValue, ConfidenceLevel Confidence);
+
+public sealed record CapabilityResolution(
+    HardwareFeature Feature,
+    CapabilityStatus Status,
+    ConfidenceLevel Confidence,
+    string Backend,
+    string? RequiredService,
+    bool Writable,
+    bool CanVerify,
+    string? RestrictionCode,
+    IReadOnlyList<EvidenceRecord> Evidence);
+
 public sealed record CapabilityEvidence(CapabilityStatus Status, string Backend, string Evidence,
-    string? RequiredService = null, bool Writable = false, bool CanVerify = false)
+    string? RequiredService = null, bool Writable = false, bool CanVerify = false,
+    ConfidenceLevel Confidence = ConfidenceLevel.None, string? RestrictionCode = null)
 {
     public bool CanWrite => Status == CapabilityStatus.Supported && Writable;
 }
@@ -168,6 +193,9 @@ public sealed record HardwareDiscovery
     public string WmiClass { get; init; } = "";
     public IReadOnlyList<ProtocolEvidence> Protocols { get; init; } = Array.Empty<ProtocolEvidence>();
     public OemKeyboardInfo? DetectedKeyboard { get; init; }
+    public bool? EcLogoSupportedByModel { get; init; }
+    public (byte Major, byte Minor)? SmbiosType172Version { get; init; }
+    public ChassisLogoState? CurrentChassisLogo { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
 }
 
@@ -189,6 +217,8 @@ public record HardwareCapabilities
     public IReadOnlyDictionary<HardwareFeature, CapabilityEvidence> Results { get; init; } = new Dictionary<HardwareFeature, CapabilityEvidence>();
     public IReadOnlyList<PowerMode> PowerModes { get; init; } = Array.Empty<PowerMode>();
     public KeyboardCapabilities Keyboard { get; init; } = new(KeyboardKind.Unknown, "Keyboard configuration is unknown.");
+    public ChassisLightingCapabilities ChassisLighting { get; init; } = new(false, ChassisLogoKind.None, Array.Empty<ChassisLogoMode>(), false, false, false, false, "Chassis lighting is unsupported or unverified.");
+    public IReadOnlyDictionary<HardwareFeature, CapabilityResolution> Resolutions { get; init; } = new Dictionary<HardwareFeature, CapabilityResolution>();
     public IReadOnlyDictionary<string, ulong> Sensors { get; init; } = new Dictionary<string, ulong>();
     public IReadOnlyDictionary<string, ServiceEvidence> Services { get; init; } = new Dictionary<string, ServiceEvidence>();
     public IReadOnlyDictionary<string, TelemetryChannelEvidence> TelemetryChannels { get; init; } = new Dictionary<string, TelemetryChannelEvidence>();
@@ -209,6 +239,8 @@ public record HardwareCapabilities
         PowerModes.Any(m => m.Value == value && (ac && NitroBatteryBoostReady != false ? m.OnAc : m.OnBattery));
     public string? PowerModeLabel(byte? value) => value.HasValue ? PowerModes.FirstOrDefault(m => m.Value == value.Value)?.Label : null;
     public bool SupportsRgbLighting => CanWrite(HardwareFeature.Rgb);
+    public bool SupportsChassisLogo => CanWrite(HardwareFeature.ChassisLogo);
+    public bool SupportsEcLogo => ChassisLighting.Supported && ChassisLighting.Kind == ChassisLogoKind.EcLogo;
     public bool SupportsCoolBoost => CanWrite(HardwareFeature.CoolBoost);
     public bool SupportsBatteryControl => CanWrite(HardwareFeature.BatteryLimit);
     public bool SupportsGpuMux => CanWrite(HardwareFeature.GpuMux);
@@ -345,6 +377,14 @@ public static class DeviceProfileResolver
                     modes,
                     oemKeyboard, LegacySensors);
             }
+            else if (oemEntry.MachineType == 0 && d.Methods.Contains("SetGamingKBBacklight") && d.Methods.Contains("SetGamingRgbKb"))
+            {
+                p = new DeviceProfile($"predator-{oemEntry.Model.ToLowerInvariant()}-dynamic", oemEntry.Model,
+                    $"Dynamic OEM catalog profile ({oemEntry.SourcePackage}, Predator WMI fan/RGB/misc bindings).",
+                    LegacyPredator,
+                    Array.Empty<PowerMode>(),
+                    oemKeyboard, LegacySensors);
+            }
         }
         if (p != null && p.PowerModes.Count == 0 && d.PredatorDirectOperationModeReadable && d.Methods.Contains("SetGamingMiscSetting") && d.Methods.Contains("GetGamingMiscSetting") &&
             DynamicDeviceProfileCatalog.TryGetModel(d.Identity.NormalizedModel) is { MachineType: 0 })
@@ -431,6 +471,53 @@ public static class DeviceProfileResolver
                 else
                     Bind(new(HardwareFeature.GpuMux, "acer-agent", Service: "AASSvc", CanVerify: true), "Explicit Acer Agent supported GPU mode mask.");
             }
+            else if (d.Identity.IsAcerGaming && d.Identity.GpuNames.Any(g => g.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)) &&
+                d.Services.TryGetValue("AASSvc", out var aasMux) && aasMux is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true } && d.GpuModeMask == 0)
+            {
+                results[HardwareFeature.GpuMux] = new(CapabilityStatus.RestrictedByFirmware, "acer-agent",
+                    "BIOS/EC reports GPU MUX is locked (dGPU-only or unsupported in current firmware mode).", "AASSvc",
+                    Writable: false, CanVerify: true, Confidence: ConfidenceLevel.High, RestrictionCode: "bios-dgpu-only");
+            }
+        }
+        var catalogEntry = d.Identity.IsAcer ? DynamicDeviceProfileCatalog.TryGetModel(d.Identity.NormalizedModel) : null;
+        bool modelSupportsEcLogo = d.Identity.IsAcer && (d.EcLogoSupportedByModel ?? catalogEntry?.SupportsEcLogo ?? false);
+        bool hasEcLogoWriteMethods = d.Methods.Contains("SetGamingLEDColor") && d.Methods.Contains("SetGamingLEDBehavior");
+        bool hasEcLogoReadMethods = d.Methods.Contains("GetGamingLEDColor") && d.Methods.Contains("GetGamingLEDBehavior");
+        ChassisLightingCapabilities chassisLighting;
+        if (!d.Identity.IsAcer)
+        {
+            chassisLighting = new(false, ChassisLogoKind.None, Array.Empty<ChassisLogoMode>(), false, false, false, false, "Non-Acer host.");
+        }
+        else if (!modelSupportsEcLogo)
+        {
+            results[HardwareFeature.ChassisLogo] = new(CapabilityStatus.Unsupported, "none",
+                "Model profile does not advertise EC rear/cover logo (eclogo).", Confidence: ConfidenceLevel.High);
+            chassisLighting = new(false, ChassisLogoKind.None, Array.Empty<ChassisLogoMode>(), false, false, false, false,
+                "Model does not support EC cover/rear logo.");
+        }
+        else if (hasEcLogoWriteMethods)
+        {
+            results[HardwareFeature.ChassisLogo] = new(CapabilityStatus.Supported, "acer-wmi-eclogo",
+                "Verified eclogo model profile with root\\WMI AcerGamingFunction SetGamingLEDColor and SetGamingLEDBehavior.",
+                Writable: true, CanVerify: hasEcLogoReadMethods,
+                Confidence: hasEcLogoReadMethods ? ConfidenceLevel.High : ConfidenceLevel.Medium);
+            chassisLighting = new(
+                true,
+                ChassisLogoKind.EcLogo,
+                Array.AsReadOnly([ChassisLogoMode.Static, ChassisLogoMode.Breathing, ChassisLogoMode.Neon, ChassisLogoMode.Off]),
+                SupportsColor: true,
+                SupportsBrightness: true,
+                SupportsSpeed: true,
+                CanVerify: hasEcLogoReadMethods,
+                Evidence: results[HardwareFeature.ChassisLogo].Evidence);
+        }
+        else
+        {
+            results[HardwareFeature.ChassisLogo] = new(CapabilityStatus.TemporarilyUnavailable, "acer-wmi-eclogo",
+                "Model supports eclogo, but SetGamingLEDColor/SetGamingLEDBehavior WMI methods are unavailable.",
+                Writable: false, CanVerify: false, Confidence: ConfidenceLevel.Low, RestrictionCode: "interface-unavailable");
+            chassisLighting = new(false, ChassisLogoKind.EcLogo, Array.Empty<ChassisLogoMode>(), true, true, true, false,
+                results[HardwareFeature.ChassisLogo].Evidence);
         }
         if (protocol?.Fans is { Count: > 0 } && p?.Bindings.Any(b => b.Feature is HardwareFeature.FanManual or HardwareFeature.FanCurve or HardwareFeature.AuxFan) != true &&
             !VerifiedAcerProtocol.TryGetCpuGpuFans(protocol.Fans, out _, out _))
@@ -502,6 +589,26 @@ public static class DeviceProfileResolver
                 "Firmware has not confirmed battery and adaptor readiness. Higher performance modes are unavailable.",
             _ => null
         };
+        var resolutions = new ReadOnlyDictionary<HardwareFeature, CapabilityResolution>(
+            results.ToDictionary(
+                kv => kv.Key,
+                kv =>
+                {
+                    var ev = kv.Value;
+                    var conf = ev.Confidence != ConfidenceLevel.None ? ev.Confidence :
+                        ev.Status == CapabilityStatus.Supported ? (ev.CanVerify ? ConfidenceLevel.High : ConfidenceLevel.Medium) :
+                        ev.Status == CapabilityStatus.Unsupported && !d.Identity.IsAcer ? ConfidenceLevel.High :
+                        ConfidenceLevel.None;
+                    string? restriction = ev.RestrictionCode ?? ev.Status switch
+                    {
+                        CapabilityStatus.TemporarilyUnavailable => ev.RequiredService != null ? "service-stopped" : "interface-unavailable",
+                        CapabilityStatus.NotYetVerified => "unverified-model",
+                        _ => null
+                    };
+                    return new CapabilityResolution(
+                        kv.Key, ev.Status, conf, ev.Backend, ev.RequiredService, ev.CanWrite, ev.CanVerify, restriction,
+                        Array.AsReadOnly([new EvidenceRecord(ev.Backend, kv.Key.ToString(), ev.Evidence, conf)]));
+                }));
         return new()
         {
             Identity = d.Identity, ChassisFamily = d.Identity.ChassisFamily, ProfileId = p?.Id ?? "read-only",
@@ -511,6 +618,8 @@ public static class DeviceProfileResolver
             DetectedKeyboard = d.DetectedKeyboard,
             Explanation = p?.Evidence ?? "No unambiguous verified profile. Read-only fallback.", Features = flags,
             Results = new ReadOnlyDictionary<HardwareFeature, CapabilityEvidence>(results),
+            Resolutions = resolutions,
+            ChassisLighting = chassisLighting,
             PowerModes = Array.AsReadOnly(resolvedModes),
             ActivePowerMode = activePowerMode,
             NitroBatteryBoostReady = d.NitroBatteryBoostReady,
@@ -569,8 +678,11 @@ public sealed class HardwareWriteGate(Func<HardwareCapabilities> snapshot, Func<
                 string code = unavailable?.Status switch
                 {
                     CapabilityStatus.Unsupported => "unsupported-feature",
-                    CapabilityStatus.Unavailable when unavailable.RequiredService != null => "service-unavailable",
-                    CapabilityStatus.Unavailable => "interface-unavailable",
+                    CapabilityStatus.RestrictedByPowerState => unavailable.RestrictionCode ?? "power-state-restricted",
+                    CapabilityStatus.RestrictedByFirmware => unavailable.RestrictionCode ?? "firmware-restricted",
+                    CapabilityStatus.NotYetVerified => "unverified-model",
+                    CapabilityStatus.TemporarilyUnavailable when unavailable.RequiredService != null => "service-unavailable",
+                    CapabilityStatus.TemporarilyUnavailable => "interface-unavailable",
                     _ when feature is HardwareFeature.KeyboardPower or HardwareFeature.KeyboardTimeout or HardwareFeature.Rgb => "unsupported-keyboard-controller",
                     _ when caps.ProfileId == "read-only" && caps.ProtocolId == null => "unknown-protocol",
                     _ => "unverified-command"

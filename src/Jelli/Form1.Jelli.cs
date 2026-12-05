@@ -9,6 +9,49 @@ public partial class Form1 : IJelliBackend
     private readonly Dictionary<string, Action<JsonElement>> _jelliActions = new();
     private readonly Dictionary<string, ToolStripMenuItem> _jelliMenuActions = new();
     private bool _jelliFallback;
+    private int? _cachedUsbChargingCutoff;
+    private bool? _cachedStickyKey;
+    private ChassisLogoState? _cachedChassisLogoState;
+    private string _cachedThrottleReasons = "None";
+    private long _lastSlowJelliPollTick;
+    private int _slowJelliPollInFlight;
+
+    private void EnsureSlowJelliStateAsync(HardwareCapabilities capabilities, bool forceRefresh = false)
+    {
+        long now = Environment.TickCount64;
+        bool isInitial = _lastSlowJelliPollTick == 0;
+        if (!forceRefresh && !isInitial && now - _lastSlowJelliPollTick < 5000)
+            return;
+        if (Interlocked.CompareExchange(ref _slowJelliPollInFlight, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                int? usbCutoff = capabilities.SupportsUsbCharging ? _wmi.GetUsbChargingCutoff() : null;
+                bool? stickyKey = capabilities.CanWrite(HardwareFeature.StickyKey) ? _wmi.GetStickyKey() : null;
+                ChassisLogoState? logo = capabilities.SupportsChassisLogo ? _wmi.GetChassisLogoState() : null;
+                string throttle = NvmlGpuMonitor.QueryThrottleReasons().Summary;
+
+                _cachedUsbChargingCutoff = usbCutoff;
+                _cachedStickyKey = stickyKey;
+                _cachedChassisLogoState = logo;
+                _cachedThrottleReasons = throttle;
+                _lastSlowJelliPollTick = Environment.TickCount64;
+
+                if (isInitial && _jelli != null && !IsDisposed)
+                    BeginInvoke(new Action(() => _jelli?.PublishState()));
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _slowJelliPollInFlight, 0);
+            }
+        });
+    }
 
     private async Task StartJelliAsync()
     {
@@ -251,15 +294,16 @@ public partial class Form1 : IJelliBackend
             sections.Add(new("rgb", "Keyboard light", rgb.ToArray()));
         }
 
+        EnsureSlowJelliStateAsync(_wmi.Capabilities);
         var chassisLogoEvidence = capabilities.Results.GetValueOrDefault(HardwareFeature.ChassisLogo);
         var chassisLogoState = capabilities.SupportsChassisLogo
-            ? (_wmi.GetChassisLogoState() ?? new ChassisLogoState(false, ChassisLogoMode.Off, _chassisLogoColor.R, _chassisLogoColor.G, _chassisLogoColor.B, 100, 1))
+            ? (_cachedChassisLogoState ?? new ChassisLogoState(false, ChassisLogoMode.Off, _chassisLogoColor.R, _chassisLogoColor.G, _chassisLogoColor.B, 100, 1))
             : null;
         if (capabilities.SupportsChassisLogo && chassisLogoState != null)
         {
             var lighting = capabilities.ChassisLighting;
             var logoControls = new List<JelliControl>();
-            ChassisLogoState CurrentLogo() => _wmi.GetChassisLogoState() ?? chassisLogoState;
+            ChassisLogoState CurrentLogo() => _cachedChassisLogoState ?? chassisLogoState;
             void ApplyLogoFromJelli(bool enabled, ChassisLogoMode mode, Color color, byte brightness, byte speed)
             {
                 if (!_wmi.Capabilities.SupportsChassisLogo)
@@ -267,6 +311,8 @@ public partial class Form1 : IJelliBackend
                 var result = _wmi.SetChassisLogo(enabled, mode, color, brightness, speed);
                 if (!result.Accepted)
                     throw new InvalidOperationException(result.Message);
+                _cachedChassisLogoState = new ChassisLogoState(enabled, mode, color.R, color.G, color.B, brightness, speed);
+                _lastSlowJelliPollTick = 0;
                 if (InvokeRequired) BeginInvoke(new Action(() => UpdateChassisLogoUi()));
                 else UpdateChassisLogoUi();
             }
@@ -522,9 +568,9 @@ public partial class Form1 : IJelliBackend
                 rebootRequired = capabilities.GpuMuxRebootRequired,
                 pendingMode = capabilities.PendingGpuMode,
             },
-            usbChargingCutoff = capabilities.SupportsUsbCharging ? (_wmi.GetUsbChargingCutoff() ?? 10) : (int?)null,
-            stickyKey = capabilities.CanWrite(HardwareFeature.StickyKey) ? _wmi.GetStickyKey() : null,
-            throttleReasons = NvmlGpuMonitor.QueryThrottleReasons().Summary,
+            usbChargingCutoff = capabilities.SupportsUsbCharging ? (_cachedUsbChargingCutoff ?? 10) : (int?)null,
+            stickyKey = capabilities.CanWrite(HardwareFeature.StickyKey) ? _cachedStickyKey : null,
+            throttleReasons = _cachedThrottleReasons,
             doubleClickMs = SystemInformation.DoubleClickTime,
             gameSyncStatus = _lblGameSyncStatus?.Text ?? "",
             batteryNotice = GetBatteryNotice(),
@@ -632,6 +678,8 @@ public partial class Form1 : IJelliBackend
         if (id == "compatibility.refresh")
         {
             await RefreshCompatibilityUiAsync();
+            _lastSlowJelliPollTick = 0;
+            EnsureSlowJelliStateAsync(_wmi.Capabilities, forceRefresh: true);
             return new { status = "unverified", message = _wmi.Capabilities.Explanation };
         }
         var toggleCommand = id switch
@@ -695,6 +743,8 @@ public partial class Form1 : IJelliBackend
             throw new InvalidOperationException("Keyboard preferences cannot override verified hardware capabilities.");
         var previousOp = _wmi.LastOperation;
         JelliAction(id, data);
+        if (id.StartsWith("chassisLogo.", StringComparison.Ordinal) || id.StartsWith("hardware.", StringComparison.Ordinal))
+            _lastSlowJelliPollTick = 0;
         return ReferenceEquals(_wmi.LastOperation, previousOp) ? null : _wmi.LastOperation;
     }
     void IJelliBackend.Fallback() => JelliFallback();

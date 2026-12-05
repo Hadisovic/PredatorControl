@@ -1476,6 +1476,16 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
     startScreenRef.current = { x: e.screenX, y: e.screenY }
 
     startWindowRef.current = getAnchorPosition()
+    let pendingPosition: { x: number; y: number } | null = null
+    let moveRafId: number | null = null
+
+    const flushMovePosition = () => {
+      moveRafId = null
+      if (!pendingPosition) return
+      const { x, y } = pendingPosition
+      pendingPosition = null
+      setWindowPosition(x, y).catch(() => {})
+    }
 
     const onMove = (me: MouseEvent) => {
       if (!isPointerDownRef.current || !startScreenRef.current || !startWindowRef.current) return
@@ -1488,16 +1498,22 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
         callbacks.current.onDrag()
         draggingStateRef.current = true
       }
-      const nx = startWindowRef.current.x + dx
-      const ny = startWindowRef.current.y + dy
-      setWindowPosition(nx, ny).catch(() => {})
-
-
+      pendingPosition = {
+        x: startWindowRef.current.x + dx,
+        y: startWindowRef.current.y + dy,
+      }
+      if (moveRafId === null) {
+        moveRafId = requestAnimationFrame(flushMovePosition)
+      }
     }
 
     const onUp = () => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
+      if (moveRafId !== null) {
+        cancelAnimationFrame(moveRafId)
+        flushMovePosition()
+      }
       if (!isPointerDownRef.current) return
       isPointerDownRef.current = false
 
@@ -1531,6 +1547,11 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
     dragCleanup.current = () => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
+      if (moveRafId !== null) {
+        cancelAnimationFrame(moveRafId)
+        moveRafId = null
+      }
+      pendingPosition = null
       isPointerDownRef.current = false
     }
     document.addEventListener('mousemove', onMove)

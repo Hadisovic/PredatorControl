@@ -204,6 +204,35 @@ internal static class Wave4ParityAndGapChecks
         var projected = FeatureRegistry.Project(restrictedCaps);
         check(projected.Count >= 20 && projected.Any(f => f.Id == "chassis.logo") && projected.Any(f => f.Id == "chassis.lightbar"),
             "FeatureRegistry.Project emits full feature catalog including chassis.logo and chassis.lightbar");
+
+        // 11. JelliHostForm.MoveToAnchor updates position without invoking IJelliBackend.State
+        var countingBackend = new CountingJelliBackend();
+        using (var host = new JelliHostForm(countingBackend, persist: false))
+        {
+            typeof(JelliHostForm).GetField("_ready", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(host, true);
+            host.SetSurface("dashboard");
+            int stateCallsAfterOpen = countingBackend.StateCalls;
+            var initialLocation = host.Location;
+            host.MoveToAnchor(new System.Drawing.Point(initialLocation.X + 260, initialLocation.Y + 120));
+            check(stateCallsAfterOpen == 1 && countingBackend.StateCalls == stateCallsAfterOpen && host.Location != initialLocation,
+                "JelliHostForm.MoveToAnchor updates window location on dashboard without invoking IJelliBackend.State");
+        }
+    }
+
+    private sealed class CountingJelliBackend : IJelliBackend
+    {
+        public int StateCalls { get; private set; }
+        public object State(JelliSettings settings) { StateCalls++; return new { }; }
+        public object Telemetry() => new { };
+        public Task<object?> Action(string id, System.Text.Json.JsonElement data) => Task.FromResult<object?>(null);
+        public void Fallback() { }
+        public void SetJelliEnabled(bool enabled) { }
+        public void SetOverlayVisible(bool visible) { }
+        public void OpenOverlaySettings() { }
+        public void ConfigureOverlay(JelliSettings settings) { }
+        public bool TryWriteColor(System.Drawing.Color color) => false;
+        public void RestoreColor() { }
+        public void Exit() { }
     }
 
     private sealed class FailGamingLedIo : IHardwareTestIo

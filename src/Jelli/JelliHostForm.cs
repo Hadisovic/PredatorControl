@@ -309,7 +309,7 @@ internal sealed class JelliHostForm : Form
                     // JS uses desktop logical coordinates consistently with the cursor snapshot.
                     double scale = DeviceDpi / 96d;
                     _anchor = new((int)(x * scale), (int)(y * scale));
-                    SetSurface(_surface);
+                    MoveToAnchor(_anchor);
                     break;
                 case "savePosition": SavePosition(); break;
                 case "control":
@@ -387,6 +387,36 @@ internal sealed class JelliHostForm : Form
         SendLayout();
         if (surface != "compact") PublishState();
         else if (_ready) Program.TrimWorkingSet(forceGc: false);
+    }
+    internal void MoveToAnchor(Point anchor)
+    {
+        double scale = DeviceDpi / 96d;
+        var work = Screen.FromPoint(anchor).WorkingArea;
+        bool flyout = _surface == "dashboard" && _settings.Presentation == "flyout" && work.Width / scale >= 610;
+        int width = _surface switch { "dashboard" => flyout ? 610 : 430, "summary" => 330, "menu" => 430, _ => 180 };
+        int height = _surface switch { "dashboard" => 600, "summary" => 400, "menu" => 570, _ => 180 };
+        width = Math.Min(width, (int)(work.Width / scale));
+        height = Math.Min(height, (int)(work.Height / scale));
+        var size = new Size((int)(width * scale), (int)(height * scale));
+        _anchor = Clamp(anchor, new Size((int)(180 * scale), (int)(180 * scale)), work);
+        bool left = flyout && _anchor.X + size.Width > work.Right;
+        int offset = flyout ? (left ? 430 : 0) : (width - 180) / 2;
+        var desired = new Point(_anchor.X - (int)(offset * scale), _anchor.Y);
+        var nextLocation = Clamp(desired, size, work);
+        if (Location != nextLocation) Location = nextLocation;
+        if (ClientSize != size) ClientSize = size;
+        double nextCreatureX = flyout ? (_anchor.X - Left) / scale + 20 : _surface == "compact" ? 20 : (width - 140) / 2d;
+        double nextCreatureY = flyout ? Math.Clamp((_anchor.Y - Top) / scale, 0, height - 180) : 0;
+        int prevPanelLeft = _creatureX > 200 ? 0 : 180;
+        int nextPanelLeft = nextCreatureX > 200 ? 0 : 180;
+        bool layoutChanged = flyout != _isFlyout
+            || Math.Abs(nextCreatureX - _creatureX) > 0.01
+            || Math.Abs(nextCreatureY - _creatureY) > 0.01
+            || nextPanelLeft != prevPanelLeft;
+        _isFlyout = flyout;
+        _creatureX = nextCreatureX;
+        _creatureY = nextCreatureY;
+        if (layoutChanged) SendLayout();
     }
     internal static Point Clamp(Point point, Size size, Rectangle work) => new(
         Math.Clamp(point.X, work.Left, Math.Max(work.Left, work.Right - size.Width)),

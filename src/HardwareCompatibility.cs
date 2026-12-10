@@ -49,7 +49,9 @@ public sealed record DeviceIdentity
     public string CpuName { get; init; } = "";
     public IReadOnlyList<string> GpuNames { get; init; } = Array.Empty<string>();
     public IReadOnlyList<ushort> ChassisTypes { get; init; } = Array.Empty<ushort>();
-    public bool IsAcer => AcerName(Manufacturer) && (string.IsNullOrWhiteSpace(ProductVendor) || AcerName(ProductVendor));
+    public bool IsAcer => (AcerName(Manufacturer) || AcerName(ProductVendor)) &&
+                          (string.IsNullOrWhiteSpace(Manufacturer) || AcerName(Manufacturer)) &&
+                          (string.IsNullOrWhiteSpace(ProductVendor) || AcerName(ProductVendor));
     private static bool AcerName(string? value) => Regex.IsMatch(Clean(value), @"^Acer(?: Incorporated| Inc\.?)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public string NormalizedModel
     {

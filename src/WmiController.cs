@@ -2052,8 +2052,30 @@ namespace PredatorControlApp
 
         #region Hardware Capability & Diagnostic Probe
 
-        private static readonly Lazy<DeviceIdentity> Identity = new(DeviceDetector.Read);
-        public static DeviceIdentity GetSystemIdentity() => Identity.Value;
+        private static readonly object IdentityLock = new();
+        private static DeviceIdentity? _cachedIdentity;
+
+        public static DeviceIdentity GetSystemIdentity()
+        {
+            lock (IdentityLock)
+            {
+                if (_cachedIdentity is { IsAcer: true } cached &&
+                    !string.IsNullOrWhiteSpace(cached.Manufacturer) &&
+                    !string.IsNullOrWhiteSpace(cached.Model))
+                {
+                    return cached;
+                }
+                return _cachedIdentity = DeviceDetector.Read();
+            }
+        }
+
+        internal static DeviceIdentity RefreshSystemIdentity()
+        {
+            lock (IdentityLock)
+            {
+                return _cachedIdentity = DeviceDetector.Read();
+            }
+        }
 
         public string ExportDiagnosticReport()
         {

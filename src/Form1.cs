@@ -449,7 +449,7 @@ namespace PredatorControlApp
             {
                 EnableDarkTitleBar();
                 Updater.ShowPendingNotes(this);
-                if (Environment.CommandLine.Contains("-hidden")) HideApp();
+                if (IsHiddenStartup) HideApp();
                 CheckPredatorSenseConflict();
                 UpdateBatteryHealthUI();
 
@@ -493,12 +493,8 @@ namespace PredatorControlApp
                     await StartJelliAsync();
                 }
 
-                // Trim working set 3 seconds after startup once JIT compilation and WebView2 initialization settle.
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(3000);
-                    if (!IsDisposed) Program.TrimWorkingSet(forceGc: true);
-                });
+                // Trim working set once startup and WebView2 initialization settle without forcing a blocking Gen2 GC.
+                if (!IsDisposed) Program.TrimWorkingSet(forceGc: false);
             };
         }
 
@@ -933,6 +929,8 @@ namespace PredatorControlApp
 
             base.WndProc(ref m);
         }
+
+        private static bool IsHiddenStartup => Environment.CommandLine.Contains("-hidden");
 
         public void ShowApp()
         {

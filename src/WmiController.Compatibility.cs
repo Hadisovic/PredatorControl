@@ -80,7 +80,11 @@ public partial class WmiController
                 _cachedObj = null;
             }
             // Refresh does not restore settings or send firmware writes.
-            try { refreshed = ProbeCapabilities(); }
+            try
+            {
+                var refreshedIdentity = RefreshSystemIdentity();
+                refreshed = ProbeCapabilities(refreshedIdentity);
+            }
             catch { refreshed = HardwareCapabilities.None with { Explanation = "Hardware discovery failed. Refresh compatibility to retry." }; }
             lock (_probeLock)
             {
@@ -188,7 +192,7 @@ public partial class WmiController
         return true;
     }
 
-    private HardwareCapabilities ProbeCapabilities()
+    private HardwareCapabilities ProbeCapabilities(DeviceIdentity? identityOverride = null)
     {
         var methods = new HashSet<string>(StringComparer.Ordinal);
         var obj = GetWmiObject();
@@ -201,7 +205,7 @@ public partial class WmiController
             }
             catch { }
         }
-        var identity = GetSystemIdentity();
+        var identity = identityOverride ?? GetSystemIdentity();
         bool nitro3 = identity.NormalizedModel == "AN515-54" && identity.BoardProduct.Equals("Octavia_CFS", StringComparison.OrdinalIgnoreCase);
         bool nitroOpModeModel = IsNitroOperationModeModel(identity);
         bool keyboard = identity.IsAcer && new KeyboardFirmwareTransport(nitro3).TryRead(out _);

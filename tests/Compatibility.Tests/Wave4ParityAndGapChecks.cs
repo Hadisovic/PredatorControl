@@ -217,6 +217,19 @@ internal static class Wave4ParityAndGapChecks
             check(stateCallsAfterOpen == 1 && countingBackend.StateCalls == stateCallsAfterOpen && host.Location != initialLocation,
                 "JelliHostForm.MoveToAnchor updates window location on dashboard without invoking IJelliBackend.State");
         }
+
+        // 12. DeviceIdentity.IsAcer ProductVendor fallback and conflicting-OEM rejection
+        var vendorOnlyIdentity = new DeviceIdentity { Manufacturer = "", ProductVendor = "Acer", ProductName = "Predator PHN16-71" };
+        check(vendorOnlyIdentity.IsAcer && vendorOnlyIdentity.NormalizedModel == "PHN16-71",
+            "Empty Manufacturer with ProductVendor=Acer and ProductName=Predator PHN16-71 resolves IsAcer==true and PHN16-71");
+
+        var bothEmptyIdentity = new DeviceIdentity { Manufacturer = "", ProductVendor = "", ProductName = "Predator PHN16-71" };
+        check(!bothEmptyIdentity.IsAcer && bothEmptyIdentity.Family == DeviceFamily.Unsupported && bothEmptyIdentity.ChassisFamily == AcerChassisFamily.Unsupported,
+            "Empty Manufacturer and ProductVendor remains Unsupported");
+
+        var conflictingOemIdentity = new DeviceIdentity { Manufacturer = "Dell", ProductVendor = "Acer", ProductName = "Predator PHN16-71" };
+        check(!conflictingOemIdentity.IsAcer && conflictingOemIdentity.Family == DeviceFamily.Unsupported && conflictingOemIdentity.ChassisFamily == AcerChassisFamily.Unsupported,
+            "Conflicting OEM (Manufacturer=Dell, ProductVendor=Acer) remains Unsupported");
     }
 
     private sealed class CountingJelliBackend : IJelliBackend

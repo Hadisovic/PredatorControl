@@ -165,7 +165,7 @@ internal sealed class JelliHostForm : Form
         string profile = BrowserProfilePath(_persist);
         var options = new CoreWebView2EnvironmentOptions
         {
-            AdditionalBrowserArguments = "--disable-gpu --disable-background-networking --disable-component-update --disable-extensions --disable-speech-api --js-flags=\"--max-old-space-size=16 --max-semi-space-size=1 --optimize-for-size\""
+            AdditionalBrowserArguments = "--disable-gpu --disable-background-networking --disable-component-update --disable-extensions --disable-speech-api --js-flags=\"--max-old-space-size=48 --optimize-for-size\""
         };
         // Prevent a user-controlled browser or arguments from being used by this elevated host.
         Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", browser);
@@ -173,10 +173,24 @@ internal sealed class JelliHostForm : Form
         Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", options.AdditionalBrowserArguments);
         Environment.SetEnvironmentVariable("WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER", null);
         Environment.SetEnvironmentVariable("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", null);
-        var env = await CoreWebView2Environment.CreateAsync(browserExecutableFolder: browser, userDataFolder: profile, options: options);
-        var controller = env.CreateCoreWebView2ControllerOptions();
-        controller.IsInPrivateModeEnabled = true;
-        await _web.EnsureCoreWebView2Async(env, controller);
+        CoreWebView2Environment env = null!;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                env = await CoreWebView2Environment.CreateAsync(browserExecutableFolder: browser, userDataFolder: profile, options: options);
+                var controller = env.CreateCoreWebView2ControllerOptions();
+                controller.IsInPrivateModeEnabled = true;
+                await _web.EnsureCoreWebView2Async(env, controller);
+                break;
+            }
+            catch (Exception ex) when (attempt == 0 && IsTransientWebView2InitError(ex) && !_disposed && !Form1.IsShuttingDown && !Environment.HasShutdownStarted)
+            {
+                await Task.Delay(500);
+                if (_disposed || Form1.IsShuttingDown || Environment.HasShutdownStarted)
+                    throw new OperationCanceledException("Jelli initialization was canceled.", ex);
+            }
+        }
         var core = _web.CoreWebView2;
         try { core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; } catch { }
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
@@ -222,15 +236,18 @@ internal sealed class JelliHostForm : Form
         try
         {
             await _connected.Task.WaitAsync(TimeSpan.FromSeconds(45));
+            SetSurface(_surface);
         }
         catch (TimeoutException)
         {
-            // UI took too long but is likely still loading - log and continue.
+            // UI took too long but is likely still loading - log and keep off-screen until "connect" arrives.
             Program.Report(new InvalidOperationException("Jelli handshake timed out after 45 s. Jelli may still load in the background."), false);
         }
-        SetSurface(_surface);
         if (core.Settings.AreDevToolsEnabled) core.OpenDevToolsWindow();
     }
+
+    private static bool IsTransientWebView2InitError(Exception ex) =>
+        ex is COMException || ex is IOException;
 
     private async void Recover()
     {

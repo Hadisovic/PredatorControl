@@ -67,12 +67,14 @@ public partial class Form1 : IJelliBackend
         }
         catch (Exception ex)
         {
-            _jelli?.Dispose();
-            _jelli = null;
-            if (_isClosing || IsDisposed) return;
-            if (ex is OperationCanceledException) { SetJelliEnabled(false); return; }
-            Opacity = 1;
-            Show();
+            if (_isClosing || IsDisposed)
+            {
+                try { _jelli?.Dispose(); } catch { }
+                _jelli = null;
+                return;
+            }
+            ApplyJelliFallback(showClassicWindow: !IsHiddenStartup);
+            if (ex is OperationCanceledException) return;
             Program.Report(new InvalidOperationException(
                 "Jelli could not start. The native controls remain available.\n\n" +
                 "If Jelli throws an error after updating to a new version, open C:\\Program Files and delete the 'PredatorControlData' folder to make it work, then try again.\n\n" +
@@ -643,7 +645,42 @@ public partial class Form1 : IJelliBackend
 
     internal void JelliFallback()
     {
-        SetJelliEnabled(false);
+        ApplyJelliFallback(showClassicWindow: true);
+    }
+
+    private void ApplyJelliFallback(bool showClassicWindow)
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(() => ApplyJelliFallback(showClassicWindow))); return; }
+        if (_isSyncingJelli) return;
+        _isSyncingJelli = true;
+        try
+        {
+            // Session-only fallback: do not overwrite persisted JelliEnabled = 0 in registry.
+            _jelliFallback = true;
+
+            if (_switchJelliEnabled != null && _switchJelliEnabled.Checked)
+                _switchJelliEnabled.Checked = false;
+
+            if (_trayJelliToggle != null && _trayJelliToggle.Checked)
+                _trayJelliToggle.Checked = false;
+
+            try { _jelli?.Dispose(); } catch { }
+            _jelli = null;
+            TerminateWebView2Processes();
+            if (showClassicWindow)
+            {
+                Opacity = 1;
+                ShowApp();
+            }
+            else
+            {
+                HideApp();
+            }
+        }
+        finally
+        {
+            _isSyncingJelli = false;
+        }
     }
 
     internal void ApplyJelliOverlaySettings(JelliSettings settings)

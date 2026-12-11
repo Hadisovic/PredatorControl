@@ -82,7 +82,7 @@ export interface State {
   usbChargingCutoff?: number | null;
   stickyKey?: boolean | null;
   throttleReasons?: string;
-  telemetry: Record<string, number | boolean | null> | null; powerMode: string; fanMode: string; gpuMode: string;
+  telemetry: Record<string, string | number | boolean | null> | null; powerMode: string; fanMode: string; gpuMode: string;
   gpuNotice: string; fps: number | null; overlay: boolean; overlayMode?: 'light' | 'default' | 'full' | 'complete'; overlayScale?: number;
   powerPlanNotice?: string | null; powerNotice?: string | null;
   sections: {id: string; label: string; controls: Control[]}[];

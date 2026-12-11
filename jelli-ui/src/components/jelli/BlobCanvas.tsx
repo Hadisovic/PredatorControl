@@ -1468,6 +1468,8 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
     if (e.button !== 0) return
     e.preventDefault()
     e.stopPropagation()
+    dragCleanup.current?.()
+    dragCleanup.current = null
 
     isPointerDownRef.current = true
     isDraggingRef.current = false
@@ -1510,6 +1512,8 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
     const onUp = () => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+      dragCleanup.current = null
       if (moveRafId !== null) {
         cancelAnimationFrame(moveRafId)
         flushMovePosition()
@@ -1547,15 +1551,22 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
     dragCleanup.current = () => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
       if (moveRafId !== null) {
         cancelAnimationFrame(moveRafId)
         moveRafId = null
       }
       pendingPosition = null
       isPointerDownRef.current = false
+      isDraggingRef.current = false
+      didDragRef.current = false
+      draggingStateRef.current = false
+      startScreenRef.current = null
+      startWindowRef.current = null
     }
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onUp)
   }, [])
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {

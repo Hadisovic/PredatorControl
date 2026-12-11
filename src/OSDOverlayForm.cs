@@ -8,6 +8,7 @@ namespace PredatorControlApp
     public sealed class OSDOverlayForm : Form
     {
         private static OSDOverlayForm? _instance;
+        private static bool _exitHooked;
         private byte _currentMode = 0x01; // Default Balanced
         private bool _onBattery = false;
         private string? _windowsPowerPlanLabel;
@@ -118,6 +119,11 @@ namespace PredatorControlApp
                 if (_instance == null || _instance.IsDisposed)
                 {
                     _instance = new OSDOverlayForm();
+                    if (!_exitHooked)
+                    {
+                        _exitHooked = true;
+                        Application.ApplicationExit += OnApplicationExit;
+                    }
                 }
 
                 if (_instance.InvokeRequired)
@@ -382,6 +388,15 @@ namespace PredatorControlApp
             path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
+        }
+
+        private static void OnApplicationExit(object? sender, EventArgs e)
+        {
+            if (_instance != null && !_instance.IsDisposed)
+            {
+                _instance.Dispose();
+            }
+            _instance = null;
         }
 
         protected override void Dispose(bool disposing)

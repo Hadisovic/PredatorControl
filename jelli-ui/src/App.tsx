@@ -40,6 +40,7 @@ export function App() {
   const [error, setError] = useState('')
   const [connected, setConnected] = useState(false)
   const [suspended, setSuspended] = useState(false)
+  const suspendedRef = useRef(false)
   const [closing, setClosing] = useState(false)
   const clicks = useRef(new ClickArbiter())
   const lastState = useRef(Date.now())
@@ -55,7 +56,7 @@ export function App() {
         lastState.current = Date.now()
       }
       if (m.type === 'layout') { setLayout(m.data as Layout); setClosing(false) }
-      if (m.type === 'suspend') setSuspended(!!m.data)
+      if (m.type === 'suspend') { const isSusp = !!m.data; suspendedRef.current = isSusp; setSuspended(isSusp) }
       if (m.type === 'error') setError(m.error ?? 'Backend error')
     })
     const onError = (e: Event) => setError((e as CustomEvent<string>).detail)
@@ -63,7 +64,7 @@ export function App() {
     const onPointer = () => document.body.classList.remove('keyboard-navigation')
     const onContext = (e: MouseEvent) => e.preventDefault()
     window.addEventListener('pointerdown', onPointer); window.addEventListener('jelli-error', onError); window.addEventListener('keydown', onKey); window.addEventListener('contextmenu', onContext)
-    const watchdog = setInterval(() => {if (!document.hidden && Date.now() - lastState.current > 6000) retry()}, 5000)
+    const watchdog = setInterval(() => {if (!document.hidden && !suspendedRef.current && Date.now() - lastState.current > 6000) retry()}, 5000)
     return () => { unsub(); clearInterval(watchdog); clicks.current.cancel(); window.removeEventListener('pointerdown', onPointer); window.removeEventListener('jelli-error', onError); window.removeEventListener('keydown', onKey); window.removeEventListener('contextmenu', onContext) }
   }, [])
   useEffect(() => {
@@ -105,7 +106,7 @@ export function App() {
       {(!connected || error) && <div role="alert" className="error"><span>{error || 'Backend unavailable'}</span><button onClick={retry}>Reconnect</button>{connected && <button aria-label="Dismiss error" onClick={() => setError('')}>×</button>}</div>}
       {state?.lastOperation?.status === 'failed' && <p className="footnote" role="alert">{state.lastOperation.message}</p>}
       {layout.surface === 'menu' && <QuickMenu items={state?.menu ?? []}/>}
-      {layout.surface === 'summary' && <div className="summary-content"><div className="metric-grid">{['cpuTemp','gpuTemp','cpuFanRpm','gpuFanRpm','gpuPowerW','batteryPercent','fps'].filter(k => ['cpuTemp','gpuTemp'].includes(k) || valueFor(state,k) !== null).map(k => <Metric key={k} state={state} name={k}/>)}</div><dl><dt>Performance</dt><dd>{state?.powerMode ?? '—'}</dd><dt>Cooling</dt><dd>{state?.fanMode ?? '—'}</dd><dt>GPU</dt><dd>{state?.gpuMode ?? '—'}</dd><dt>Power</dt><dd>{state?.telemetry?.powerLine === 1 ? 'AC connected' : 'Battery'}{state?.telemetry?.isCharging ? ' · charging' : ''}</dd></dl><button className="launch" onClick={() => send('surface', 'dashboard')}>Open full dashboard →</button></div>}
+      {layout.surface === 'summary' && <div className="summary-content"><div className="metric-grid">{['cpuTemp','gpuTemp','cpuFanRpm','gpuFanRpm','gpuPowerW','batteryPercent','fps'].filter(k => ['cpuTemp','gpuTemp'].includes(k) || valueFor(state,k) !== null).map(k => <Metric key={k} state={state} name={k}/>)}</div><dl><dt>Performance</dt><dd>{state?.powerMode ?? '—'}</dd><dt>Cooling</dt><dd>{state?.fanMode ?? '—'}</dd><dt>GPU</dt><dd>{state?.gpuMode ?? '—'}</dd><dt>Power</dt><dd>{state?.telemetry?.powerLine === 'online' || state?.telemetry?.powerLine === 1 ? 'AC connected' : 'Battery'}{state?.telemetry?.isCharging ? ' · charging' : ''}</dd></dl><button className="launch" onClick={() => send('surface', 'dashboard')}>Open full dashboard →</button></div>}
       {layout.surface === 'dashboard' && <>
         <nav aria-label="Dashboard sections">{tabs.map((t, i) => <button key={t} className={tab === t ? 'active' : ''} aria-current={tab === t ? 'page' : undefined} onClick={() => switchTab(t)}><span className="tab-number" aria-hidden="true">0{i + 1}</span>{t}</button>)}</nav>
         <div ref={contentRef} onScroll={onContentScroll} className="dashboard-content" id="dashboard-panel" aria-label={tab}>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Control, OperationResult } from '../../bridge/types'
 import { request, reportError } from '../../bridge/client'
 
@@ -14,6 +14,13 @@ function HardwareControlBody({control: c, onFeedback}: {control: Control; onFeed
   const [profileName, setProfileName] = useState('')
   const [savedFeedback, setSavedFeedback] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+    if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current)
+  }, [])
 
   useEffect(() => setValue(c.value), [c.value])
 
@@ -26,7 +33,8 @@ function HardwareControlBody({control: c, onFeedback}: {control: Control; onFeed
       if (result && result.status === 'failed') { setValue(c.value); return }
       if (c.id === 'rgb.profile.save') {
         setSavedFeedback(true)
-        setTimeout(() => setSavedFeedback(false), 1500)
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+        savedTimerRef.current = setTimeout(() => setSavedFeedback(false), 1500)
       }
     } catch (e) {
       onFeedback({status: 'failed', message: e instanceof Error ? e.message : String(e)})
@@ -64,6 +72,7 @@ function HardwareControlBody({control: c, onFeedback}: {control: Control; onFeed
             onChange={e => setProfileName(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Escape') {
+                e.stopPropagation()
                 setIsPrompting(false)
                 setProfileName('')
               }
@@ -181,7 +190,8 @@ function HardwareControlBody({control: c, onFeedback}: {control: Control; onFeed
         disabled={disabled}
         onClick={() => {
           setConfirmDelete(true)
-          setTimeout(() => setConfirmDelete(false), 4000)
+          if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current)
+          deleteTimerRef.current = setTimeout(() => setConfirmDelete(false), 4000)
         }}
         style={{
           borderColor: '#ff4d4d55',
@@ -213,5 +223,5 @@ function HardwareControlBody({control: c, onFeedback}: {control: Control; onFeed
   if (c.kind === 'toggle') return <button className="toggle-row" role="switch" aria-label={c.label} aria-checked={c.value === null ? 'mixed' : !!c.value} aria-busy={busy} disabled={disabled} onClick={() => void commit(!c.value)}><span>{c.label}{c.value === null && <small className="unknown-state">State unverified · choose a setting</small>}</span>{c.id.startsWith('keyboard.') && <span className="toggle-state">{c.value ? 'On' : 'Off'}</span>}<span className={`switch ${c.value ? 'on' : ''}`}><i /></span></button>
   if (c.kind === 'select') return <label className="field"><span>{c.label}</span><select disabled={disabled} value={Number(c.value)} onChange={e => void commit(Number(e.target.value))}>{c.choices?.map(o => <option key={o.value} value={o.value} disabled={!o.enabled}>{o.label}</option>)}</select></label>
   if (c.kind === 'color') return <label className="field"><span>{c.label}</span><input aria-label={c.label} type="color" value={String(value)} disabled={disabled} onChange={e => {setValue(e.target.value); void commit(e.target.value)}} /></label>
-  return <label className={`dial-field ${disabled ? 'disabled' : ''}`}><span>{c.label}<strong>{Number(value)}<small>%</small></strong></span><input type="range" min={c.min} max={c.max} value={Number(value)} disabled={disabled} onChange={e => setValue(Number(e.target.value))} onPointerUp={e => void commit(Number(e.currentTarget.value))} onKeyUp={e => {if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) void commit(Number(e.currentTarget.value))}} /></label>
+  return <label className={`dial-field ${disabled ? 'disabled' : ''}`}><span>{c.label}<strong>{Number(value)}{c.max > 9 && <small>%</small>}</strong></span><input type="range" min={c.min} max={c.max} value={Number(value)} disabled={disabled} onChange={e => setValue(Number(e.target.value))} onPointerUp={e => void commit(Number(e.currentTarget.value))} onKeyUp={e => {if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) void commit(Number(e.currentTarget.value))}} /></label>
 }

@@ -79,7 +79,7 @@ export function Settings({state: s}: {state: State}) {
           <span>Floating metric {i + 1}</span>
           <select value={s.settings[slot] ?? 'off'} onChange={e => update({[slot]: e.target.value})}>
             <option value="off">Off (None)</option>
-            {Object.entries(metrics).filter(([key]) => key === s.settings[slot] || key === 'fps' || valueFor(s, key) !== null).map(([key, m]) => (
+            {Object.entries(metrics).filter(([key]) => key === s.settings[slot] || key === 'fps' || key === 'cpuPowerW' || valueFor(s, key) !== null).map(([key, m]) => (
               <option key={key} value={key}>{m.label}{key === 'fps' ? ' (when available)' : ''}</option>
             ))}
           </select>
@@ -106,6 +106,8 @@ export function Settings({state: s}: {state: State}) {
 export function GamingHud({state: s}: {state: State}) {
   const currentMode = (s.settings.overlayMode ?? s.overlayMode ?? 'default')
   const currentScale = (s.settings.overlayScale ?? s.overlayScale ?? 100)
+  const [scaleDraft, setScaleDraft] = useState<number | null>(null)
+  const displayedScale = scaleDraft ?? currentScale
   const update = (values: Partial<Preferences>) => send('settings', {...s.settings, ...values})
 
   return (
@@ -131,14 +133,16 @@ export function GamingHud({state: s}: {state: State}) {
       </div>
 
       <label className="field">
-        <span>HUD Scale ({currentScale}%)</span>
+        <span>HUD Scale ({displayedScale}%)</span>
         <input
           type="range"
           min={50}
-          max={200}
+          max={300}
           step={5}
-          value={currentScale}
-          onChange={e => update({ overlayScale: Number(e.target.value) })}
+          value={displayedScale}
+          onChange={e => setScaleDraft(Number(e.target.value))}
+          onPointerUp={e => { const v = Number(e.currentTarget.value); setScaleDraft(null); update({ overlayScale: v }) }}
+          onKeyUp={e => { if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.key)) { const v = Number(e.currentTarget.value); setScaleDraft(null); update({ overlayScale: v }) } }}
         />
       </label>
 
@@ -164,7 +168,7 @@ export function GamingHud({state: s}: {state: State}) {
       <button
         type="button"
         style={{ width: '100%', marginTop: '12px' }}
-        onClick={() => void request('overlay.settings', null)}
+        onClick={() => send('overlay.settings')}
       >
         ⚙ Overlay Settings &amp; Customization
       </button>

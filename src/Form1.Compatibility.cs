@@ -20,7 +20,8 @@ public partial class Form1
     private PredatorButton? _btnRefreshCompatibility;
     private bool _refreshingCompatibilityUi;
     private Control[] _coolBoostRows = [];
-    private ToolStripMenuItem? _trayRgbMenu, _trayGpuMenu;
+    private int _coolBoostSectionHeight;
+    private ToolStripMenuItem? _trayRgbMenu, _trayGpuMenu, _trayLcdOverdrive;
     private long _lastDisplayCompatibilityRefresh;
 
     private void RefreshCompatibilityAfterDisplayChange()
@@ -36,30 +37,37 @@ public partial class Form1
         if (_pnlCustomFan == null || capabilities.SupportsCoolBoost == (_coolBoostRows.Length > 0)) return;
         var page = _tabPanels[1];
         int start = _pnlCustomFan.Top + (_isCustomFanExpanded ? _customFanShiftHeight : 0);
-        int height = S(84);
         page.SuspendLayout();
         try
         {
             if (capabilities.SupportsCoolBoost)
             {
-                foreach (Control control in page.Controls)
-                    if (control != _pnlCustomFan && control.Top >= start) control.Top += height;
                 var previous = _buildTarget;
                 _buildTarget = page;
-                try { BuildCoolBoostControls(ref start, capabilities); }
+                int end = start;
+                try { BuildCoolBoostControls(ref end, capabilities); }
                 finally { _buildTarget = previous; }
+                int height = end - start;
+                foreach (Control control in page.Controls)
+                    if (control != _pnlCustomFan && !_coolBoostRows.Contains(control) && control.Top >= start)
+                        control.Top += height;
             }
             else
             {
+                int height = _coolBoostSectionHeight > 0 ? _coolBoostSectionHeight : S(100);
                 foreach (var control in _coolBoostRows) control.Dispose();
                 _coolBoostRows = [];
                 _switchCoolBoost = _switchAutoCoolBoost = null;
-                _lblCoolBoost = _lblAutoCoolBoost = null;
+                _lblCoolBoost = _lblAutoCoolBoost = _lblCoolBoostNotice = null;
                 foreach (Control control in page.Controls)
                     if (control != _pnlCustomFan && control.Top >= start + height) control.Top -= height;
             }
         }
-        finally { page.ResumeLayout(true); }
+        finally
+        {
+            page.ResumeLayout(true);
+            UpdateScrollMinSizeFor(page);
+        }
     }
 
     private void ApplyFanSliderRanges(HardwareCapabilities capabilities)
@@ -268,10 +276,23 @@ public partial class Form1
         if (_trayFanCustom != null) _trayFanCustom.Enabled = caps.CanWrite(HardwareFeature.FanManual);
         if (_trayBatteryMenu != null) _trayBatteryMenu.Enabled = caps.SupportsBatteryControl;
         if (_lblPowerStatus != null && caps.PowerModeCount == 0) _lblPowerStatus.Text = "N/A · see compatibility report";
+        if (_trayLcdOverdrive != null)
+        {
+            _trayLcdOverdrive.Visible = caps.SupportsLcdOverdrive;
+            _trayLcdOverdrive.Enabled = caps.SupportsLcdOverdrive;
+            if (_switchLcdOverdrive != null) _trayLcdOverdrive.Checked = _switchLcdOverdrive.Checked;
+        }
+        if (_trayCoolBoost != null)
+        {
+            _trayCoolBoost.Visible = caps.SupportsCoolBoost;
+            _trayCoolBoost.Enabled = caps.SupportsCoolBoost;
+            if (_switchCoolBoost != null) _trayCoolBoost.Checked = _switchCoolBoost.Checked;
+        }
         if (_lblPowerPlanNotice != null)
         {
             var powerRes = caps.Resolutions.GetValueOrDefault(HardwareFeature.Power);
-            var (_, throttleSummary) = NvmlGpuMonitor.QueryThrottleReasons();
+            string throttleSummary = _cachedThrottleReasons;
+            EnsureSlowJelliStateAsync(caps);
             string baseNotice = powerRes?.Status == CapabilityStatus.RestrictedByPowerState
                 ? FormatCapabilityStatusExplanation(powerRes.Status, caps.PowerPlanNotice, powerRes.RestrictionCode)
                 : (caps.PowerPlanNotice ?? "");
@@ -323,15 +344,17 @@ public partial class Form1
         {
             SaveState(preference, wanted ? 1 : 0);
             if (feature == HardwareFeature.CoolBoost && _trayCoolBoost != null) _trayCoolBoost.Checked = wanted;
+            if (feature == HardwareFeature.LcdOverdrive && _trayLcdOverdrive != null) _trayLcdOverdrive.Checked = wanted;
         }
         else
         {
             _changingHardwareToggle = true;
             try { toggle.Checked = !wanted; } finally { _changingHardwareToggle = false; }
+            if (feature == HardwareFeature.CoolBoost && _trayCoolBoost != null) _trayCoolBoost.Checked = !wanted;
+            if (feature == HardwareFeature.LcdOverdrive && _trayLcdOverdrive != null) _trayLcdOverdrive.Checked = !wanted;
         }
         toggle.Enabled = _wmi.Capabilities.CanWrite(feature);
         _compatibilityTip.SetToolTip(toggle, result.Message);
-        _jelli?.PublishState();
         return result;
     }
 

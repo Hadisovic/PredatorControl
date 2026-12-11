@@ -64,14 +64,34 @@ namespace PredatorControlApp
             _ => _btnAutoFan
         };
 
-        private async void OnGameDetected(GameProfile profile)
-        {
-            if (InvokeRequired) { Invoke(() => OnGameDetected(profile)); return; }
+        private readonly SemaphoreSlim _gameSyncTransitionLock = new(1, 1);
+        private PowerLineStatus _lastObservedPowerLineStatus = SystemInformation.PowerStatus.PowerLineStatus;
 
-            _jelli?.PauseColorSync();
-            _isGameSyncOverriding = true;
-            try { await ApplyGameProfile(profile); }
-            finally { _isGameSyncOverriding = false; ApplyCapabilityUi(); }
+        private void OnGameDetected(GameProfile profile)
+        {
+            if (_isClosing || IsDisposed || !IsHandleCreated) return;
+            if (InvokeRequired) { BeginInvoke(new Action(() => OnGameDetected(profile))); return; }
+            _ = HandleGameDetectedAsync(profile);
+        }
+
+        private async Task HandleGameDetectedAsync(GameProfile profile)
+        {
+            if (_isClosing || IsDisposed) return;
+            await _gameSyncTransitionLock.WaitAsync();
+            try
+            {
+                if (_isClosing || IsDisposed) return;
+                _jelli?.PauseColorSync();
+                _isGameSyncOverriding = true;
+                await ApplyGameProfile(profile);
+            }
+            catch (Exception ex) { if (!IsDisposed) Program.Report(ex, false); }
+            finally
+            {
+                _isGameSyncOverriding = false;
+                if (!IsDisposed && !_isClosing) ApplyCapabilityUi();
+                _gameSyncTransitionLock.Release();
+            }
         }
 
         private async Task ApplyGameProfile(GameProfile profile)
@@ -81,8 +101,7 @@ namespace PredatorControlApp
             _gameSync.SetPreGameSnapshot(CaptureCurrentState());
 
             if (_wmi.Capabilities.PowerModes.Any(m => m.Value == profile.PowerMode))
-                ApplyPowerMode(profile.PowerMode, PowerByteToBtn(profile.PowerMode));
-            ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode));
+                ApplyPowerMode(profile.PowerMode, PowerByteToBtn(profile.PowerMode), persistPreference: false);
 
             if (profile.FanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanManual))
             {
@@ -103,19 +122,30 @@ namespace PredatorControlApp
                     _gpuFanSlider.Value = gpuSpeed;
                     _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
                 }
-                _ = Task.Run(() => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+                ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode), persistPreference: false,
+                    afterBehavior: () => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+            }
+            else
+            {
+                ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode), persistPreference: false);
             }
 
             if (profile.RefreshRate > 0)
-                ApplyDisplayMode(profile.RefreshRate, (profile.RefreshRate <= 60 || _btnMaxHz == null) ? _btn60Hz : _btnMaxHz);
+                ApplyDisplayMode(profile.RefreshRate, (profile.RefreshRate <= 60 || _btnMaxHz == null) ? _btn60Hz : _btnMaxHz, persistPreference: false);
 
             if (profile.BatteryLimit >= 0)
-                ApplyBatteryLimit(profile.BatteryLimit == 1);
+                await ApplyBatteryLimitAsync(profile.BatteryLimit == 1, persistPreference: false);
 
             if (profile.LockWinKey >= 0)
             {
                 bool lockKeys = profile.LockWinKey == 1;
-                if (_switchWinKeyLock != null) _switchWinKeyLock.Checked = lockKeys;
+                _changingHardwareToggle = true;
+                try
+                {
+                    if (_switchWinKeyLock != null) _switchWinKeyLock.Checked = lockKeys;
+                    if (_trayWinKey != null) _trayWinKey.Checked = lockKeys;
+                }
+                finally { _changingHardwareToggle = false; }
                 PredatorKeyHook.SetWinKeyLocked(lockKeys);
                 if (_wmi.Capabilities.SupportsWinKey)
                     _ = Task.Run(() => { try { _wmi.SetWinKeyLock(lockKeys); } catch { } });
@@ -124,7 +154,9 @@ namespace PredatorControlApp
             if (profile.LcdOverdrive >= 0 && _wmi.Capabilities.SupportsLcdOverdrive)
             {
                 bool enableLcd = profile.LcdOverdrive == 1;
-                if (_switchLcdOverdrive != null) _switchLcdOverdrive.Checked = enableLcd;
+                _changingHardwareToggle = true;
+                try { if (_switchLcdOverdrive != null) _switchLcdOverdrive.Checked = enableLcd; }
+                finally { _changingHardwareToggle = false; }
                 _ = Task.Run(() => { try { _wmi.SetLcdOverdrive(enableLcd); } catch { } });
             }
 
@@ -142,7 +174,8 @@ namespace PredatorControlApp
                 byte g = profile.RgbG >= 0 ? (byte)Math.Clamp(profile.RgbG, 0, 255) : _wmi.LastG;
                 byte b = profile.RgbB >= 0 ? (byte)Math.Clamp(profile.RgbB, 0, 255) : _wmi.LastB;
 
-                _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0);
+                await Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0));
+                if (IsDisposed) return;
                 if (SelectedRgbMode != mode)
                     SelectRgbMode(mode);
                 _brightnessSlider.Value = brightVal;
@@ -152,22 +185,37 @@ namespace PredatorControlApp
             }
         }
 
-        private async void OnGameExited(DashboardSnapshot snap)
+        private void OnGameExited(DashboardSnapshot snap)
         {
-            if (InvokeRequired) { Invoke(() => OnGameExited(snap)); return; }
+            if (_isClosing || IsDisposed || !IsHandleCreated) return;
+            if (InvokeRequired) { BeginInvoke(new Action(() => OnGameExited(snap))); return; }
+            _ = HandleGameExitedAsync(snap);
+        }
 
-            _lblGameSyncStatus.Text = "Active \u2014 Monitoring";
-
-            _isGameSyncOverriding = true;
-            try { await RestoreSnapshot(snap); }
-            finally { _isGameSyncOverriding = false; ApplyCapabilityUi(); }
+        private async Task HandleGameExitedAsync(DashboardSnapshot snap)
+        {
+            if (_isClosing || IsDisposed) return;
+            await _gameSyncTransitionLock.WaitAsync();
+            try
+            {
+                if (_isClosing || IsDisposed) return;
+                _lblGameSyncStatus.Text = "Active \u2014 Monitoring";
+                _isGameSyncOverriding = true;
+                await RestoreSnapshot(snap);
+            }
+            catch (Exception ex) { if (!IsDisposed) Program.Report(ex, false); }
+            finally
+            {
+                _isGameSyncOverriding = false;
+                if (!IsDisposed && !_isClosing) ApplyCapabilityUi();
+                _gameSyncTransitionLock.Release();
+            }
         }
 
         private async Task RestoreSnapshot(DashboardSnapshot snap)
         {
             if (_wmi.Capabilities.PowerModes.Any(m => m.Value == snap.PowerMode))
-                ApplyPowerMode(snap.PowerMode, PowerByteToBtn(snap.PowerMode));
-            ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode));
+                ApplyPowerMode(snap.PowerMode, PowerByteToBtn(snap.PowerMode), persistPreference: false);
 
             if (snap.FanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanManual))
             {
@@ -177,6 +225,7 @@ namespace PredatorControlApp
                     HighlightBtn(_btnFanCurve, ref _activeCustomSubBtn);
                     _cpuFanSlider.Enabled = false;
                     _gpuFanSlider.Enabled = false;
+                    ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false);
                 }
                 else
                 {
@@ -190,18 +239,29 @@ namespace PredatorControlApp
                     _gpuFanSlider.Value = gpuSpeed;
                     _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
                     _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
-                    _ = Task.Run(() => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+                    ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false,
+                        afterBehavior: () => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
                 }
+            }
+            else
+            {
+                ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false);
             }
 
             if (snap.RefreshRate > 0)
-                ApplyDisplayMode(snap.RefreshRate, (snap.RefreshRate <= 60 || _btnMaxHz == null) ? _btn60Hz : _btnMaxHz);
+                ApplyDisplayMode(snap.RefreshRate, (snap.RefreshRate <= 60 || _btnMaxHz == null) ? _btn60Hz : _btnMaxHz, persistPreference: false);
 
-            ApplyBatteryLimit(snap.BatteryLimit == 1);
+            await ApplyBatteryLimitAsync(snap.BatteryLimit == 1, persistPreference: false);
 
             if (_switchWinKeyLock != null)
             {
-                _switchWinKeyLock.Checked = snap.WasWinKeyLocked;
+                _changingHardwareToggle = true;
+                try
+                {
+                    _switchWinKeyLock.Checked = snap.WasWinKeyLocked;
+                    if (_trayWinKey != null) _trayWinKey.Checked = snap.WasWinKeyLocked;
+                }
+                finally { _changingHardwareToggle = false; }
                 PredatorKeyHook.SetWinKeyLocked(snap.WasWinKeyLocked);
                 if (_wmi.Capabilities.SupportsWinKey)
                     _ = Task.Run(() => { try { _wmi.SetWinKeyLock(snap.WasWinKeyLocked); } catch { } });
@@ -209,24 +269,35 @@ namespace PredatorControlApp
 
             if (_switchLcdOverdrive != null && _wmi.Capabilities.SupportsLcdOverdrive)
             {
-                _switchLcdOverdrive.Checked = snap.WasLcdOverdriveEnabled;
+                _changingHardwareToggle = true;
+                try { _switchLcdOverdrive.Checked = snap.WasLcdOverdriveEnabled; }
+                finally { _changingHardwareToggle = false; }
                 _ = Task.Run(() => { try { _wmi.SetLcdOverdrive(snap.WasLcdOverdriveEnabled); } catch { } });
             }
 
             await Task.Delay(500);
             if (IsDisposed) return;
 
+            var keyboardUi = KeyboardControlProjection.From(_wmi.Capabilities);
             if (!_wmi.Keyboard.SupportsRgb || !_rgbModeValues.Contains(snap.RgbMode)) return;
             int rgbMode = Math.Clamp(snap.RgbMode, 0, 8);
             int bright = Math.Clamp(snap.RgbBrightness, 0, 100);
             int speed = Math.Clamp(snap.RgbSpeed, 1, 100);
+            byte mappedSpeed = (byte)Math.Clamp(Math.Round(speed * 9.0 / 100.0), 1, 9);
 
-            _wmi.SetRgbMode(rgbMode,
-                            (byte)Math.Clamp(snap.RgbR, 0, 255),
-                            (byte)Math.Clamp(snap.RgbG, 0, 255),
-                            (byte)Math.Clamp(snap.RgbB, 0, 255),
-                            (byte)bright,
-                            (byte)Math.Clamp(Math.Round(speed * 9.0 / 100.0), 1, 9), 0);
+            if (rgbMode == 0)
+            {
+                var zoneColors = _currentZoneColors.Take(keyboardUi.ZoneCount).ToArray();
+                await Task.Run(() => _wmi.Set4ZoneColors(zoneColors, 0, (byte)bright, mappedSpeed));
+            }
+            else
+            {
+                byte r = (byte)Math.Clamp(snap.RgbR, 0, 255);
+                byte g = (byte)Math.Clamp(snap.RgbG, 0, 255);
+                byte b = (byte)Math.Clamp(snap.RgbB, 0, 255);
+                await Task.Run(() => _wmi.SetRgbMode(rgbMode, r, g, b, (byte)bright, mappedSpeed, 0));
+            }
+            if (IsDisposed) return;
             if (SelectedRgbMode != rgbMode)
                 SelectRgbMode(rgbMode);
             _brightnessSlider.Value = bright;
@@ -250,7 +321,12 @@ namespace PredatorControlApp
             }
             if (e.Mode == PowerModes.StatusChange)
             {
-                _wmi.RequestCompatibilityRefresh();
+                var currentPowerLine = SystemInformation.PowerStatus.PowerLineStatus;
+                if (currentPowerLine != _lastObservedPowerLineStatus)
+                {
+                    _lastObservedPowerLineStatus = currentPowerLine;
+                    _wmi.RequestCompatibilityRefresh();
+                }
                 return;
             }
             if (e.Mode != PowerModes.Resume) return;
@@ -280,7 +356,9 @@ namespace PredatorControlApp
                 await Task.Delay(2000);
                 if (_isClosing || IsDisposed) return;
 
-                await RestoreSnapshot(snap);
+                _isGameSyncOverriding = true;
+                try { await RestoreSnapshot(snap); }
+                finally { _isGameSyncOverriding = false; }
             }
             catch (Exception ex) { Program.Report(ex, false); }
             finally
@@ -380,7 +458,13 @@ namespace PredatorControlApp
             if (_telemetryTickCount % 30 == 0)
             {
                 UpdateBatteryHealthUI(forceRefresh: false);
-                _ = Task.Run(() => _wmi.RefreshServiceAvailability()).ContinueWith(_ => SafeInvoke(ApplyCapabilityUi));
+                _ = Task.Run(() =>
+                {
+                    var before = _wmi.Capabilities;
+                    _wmi.RefreshServiceAvailability();
+                    if (!ReferenceEquals(before, _wmi.Capabilities))
+                        SafeInvoke(ApplyCapabilityUi);
+                });
             }
 
             ApplyFanCurve();
@@ -451,7 +535,15 @@ namespace PredatorControlApp
             {
                 _curveAwaitingSensors = true;
                 _cpuTempHistory.Clear(); _gpuTempHistory.Clear();
-                _ = Task.Run(() => _wmi.RecoverAutomaticFans());
+                if (Interlocked.CompareExchange(ref _fanCurveWriteInFlight, 1, 0) == 0)
+                {
+                    _ = Task.Run(() =>
+                    {
+                        try { _wmi.RecoverAutomaticFans(); }
+                        catch { }
+                        finally { Interlocked.Exchange(ref _fanCurveWriteInFlight, 0); }
+                    });
+                }
                 _lastCurveCpuSpeed = _lastCurveGpuSpeed = _lastCurveAuxSpeed = -1;
                 _lblFanStatus.Text = "Sensor unavailable · requested firmware Auto";
                 return;
@@ -498,8 +590,12 @@ namespace PredatorControlApp
             int avgGpuTemp = _gpuTempHistory.Count > 0 ? (int)Math.Round(_gpuTempHistory.Average()) : (_gpuTemp ?? 0);
 
             int thermalFloor = FanCurveSafety.FloorSpeed(_cpuTemp, _gpuTemp);
-            int targetCpuSpeed = Math.Clamp(Math.Max(InterpolateCurve(_cpuCurvePoints, Math.Max(avgCpuTemp, _cpuTemp.GetValueOrDefault())), thermalFloor), 10, 100);
-            int targetGpuSpeed = Math.Clamp(Math.Max(InterpolateCurve(_gpuCurvePoints, Math.Max(avgGpuTemp, _gpuTemp.GetValueOrDefault())), thermalFloor), 10, 100);
+            int cpuMin = _cpuFanSlider?.Minimum ?? 10;
+            int cpuMax = _cpuFanSlider?.Maximum ?? 100;
+            int gpuMin = _gpuFanSlider?.Minimum ?? 10;
+            int gpuMax = _gpuFanSlider?.Maximum ?? 100;
+            int targetCpuSpeed = Math.Clamp(Math.Max(InterpolateCurve(_cpuCurvePoints, Math.Max(avgCpuTemp, _cpuTemp.GetValueOrDefault())), thermalFloor), cpuMin, cpuMax);
+            int targetGpuSpeed = Math.Clamp(Math.Max(InterpolateCurve(_gpuCurvePoints, Math.Max(avgGpuTemp, _gpuTemp.GetValueOrDefault())), thermalFloor), gpuMin, gpuMax);
 
             long now = Environment.TickCount64;
 
@@ -542,17 +638,19 @@ namespace PredatorControlApp
             bool cpuOrGpuChanged = cpuSpeed != _lastCurveCpuSpeed || gpuSpeed != _lastCurveGpuSpeed;
             if (cpuOrGpuChanged)
             {
-                _cpuFanSlider.Value = Math.Clamp(cpuSpeed, 10, 100);
-                _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
-                _gpuFanSlider.Value = Math.Clamp(gpuSpeed, 10, 100);
-                _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
+                if (_cpuFanSlider != null) _cpuFanSlider.Value = cpuSpeed;
+                if (_lblCpuFanSpeedHdr != null) _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
+                if (_gpuFanSlider != null) _gpuFanSlider.Value = gpuSpeed;
+                if (_lblGpuFanSpeedHdr != null) _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
             }
 
             int? newAuxSpeed = null;
             if (_wmi.HasAuxFan)
             {
-                int maxTemp = Math.Max(avgCpuTemp, avgGpuTemp);
-                int targetAuxSpeed = Math.Clamp(InterpolateCurve(_gpuCurvePoints, maxTemp), 10, 100);
+                int auxMin = _auxFanSlider?.Minimum ?? gpuMin;
+                int auxMax = _auxFanSlider?.Maximum ?? gpuMax;
+                int maxTemp = Math.Max(Math.Max(avgCpuTemp, avgGpuTemp), Math.Max(_cpuTemp.GetValueOrDefault(), _gpuTemp.GetValueOrDefault()));
+                int targetAuxSpeed = Math.Clamp(Math.Max(InterpolateCurve(_gpuCurvePoints, maxTemp), thermalFloor), auxMin, auxMax);
                 int auxSpeed = targetAuxSpeed;
 
                 if (targetAuxSpeed < _lastCurveAuxSpeed)
@@ -576,7 +674,7 @@ namespace PredatorControlApp
                     newAuxSpeed = auxSpeed;
                     if (_auxFanSlider != null)
                     {
-                        _auxFanSlider.Value = Math.Clamp(auxSpeed, 10, 100);
+                        _auxFanSlider.Value = auxSpeed;
                         if (_lblAuxFanSpeedHdr != null)
                             _lblAuxFanSpeedHdr.Text = $"AUX FAN: {auxSpeed}%";
                     }
@@ -587,19 +685,27 @@ namespace PredatorControlApp
             {
                 int dispatchCpu = cpuSpeed, dispatchGpu = gpuSpeed;
                 int? dispatchAux = newAuxSpeed;
+                int fanSeq = Volatile.Read(ref _fanRequestSeq);
                 _ = Task.Run(() =>
                 {
                     try
                     {
-                        if (cpuOrGpuChanged && _wmi.SetFanSpeed((byte)dispatchCpu, (byte)dispatchGpu))
+                        if (Volatile.Read(ref _fanRequestSeq) != fanSeq) return;
+                        bool cpuGpuOk = cpuOrGpuChanged && _wmi.SetFanSpeed((byte)dispatchCpu, (byte)dispatchGpu);
+                        bool auxOk = dispatchAux.HasValue && Volatile.Read(ref _fanRequestSeq) == fanSeq && _wmi.SetAuxFanSpeed((byte)dispatchAux.Value);
+                        SafeInvoke(() =>
                         {
-                            _lastCurveCpuSpeed = dispatchCpu;
-                            _lastCurveGpuSpeed = dispatchGpu;
-                        }
-                        if (dispatchAux.HasValue && _wmi.SetAuxFanSpeed((byte)dispatchAux.Value))
-                        {
-                            _lastCurveAuxSpeed = dispatchAux.Value;
-                        }
+                            if (Volatile.Read(ref _fanRequestSeq) != fanSeq || !_fanCurveEnabled) return;
+                            if (cpuGpuOk)
+                            {
+                                _lastCurveCpuSpeed = dispatchCpu;
+                                _lastCurveGpuSpeed = dispatchGpu;
+                            }
+                            if (auxOk && dispatchAux.HasValue)
+                            {
+                                _lastCurveAuxSpeed = dispatchAux.Value;
+                            }
+                        });
                     }
                     finally
                     {

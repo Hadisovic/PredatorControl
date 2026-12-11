@@ -477,22 +477,24 @@ namespace PredatorControlApp
             _cpuFanSlider.ValueCommitted += (s, e) =>
             {
                 int cpuVal = _cpuFanSlider.Value;
+                int gpuVal = _gpuFanSlider.Value;
                 SaveState("FanSpeedCpu", cpuVal);
                 _ = Task.Run(() =>
                 {
                     if (_wmi.Capabilities.Results.GetValueOrDefault(HardwareFeature.FanManual)?.Backend == VerifiedAcerProtocol.FanBackend)
-                        _wmi.SetFanSpeed((byte)cpuVal, (byte)_gpuFanSlider.Value);
+                        _wmi.SetFanSpeed((byte)cpuVal, (byte)gpuVal);
                     else _wmi.SetCpuFanSpeed((byte)cpuVal);
                 });
             };
             _gpuFanSlider.ValueCommitted += (s, e) =>
             {
+                int cpuVal = _cpuFanSlider.Value;
                 int gpuVal = _gpuFanSlider.Value;
                 SaveState("FanSpeedGpu", gpuVal);
                 _ = Task.Run(() =>
                 {
                     if (_wmi.Capabilities.Results.GetValueOrDefault(HardwareFeature.FanManual)?.Backend == VerifiedAcerProtocol.FanBackend)
-                        _wmi.SetFanSpeed((byte)_cpuFanSlider.Value, (byte)gpuVal);
+                        _wmi.SetFanSpeed((byte)cpuVal, (byte)gpuVal);
                     else _wmi.SetGpuFanSpeed((byte)gpuVal);
                 });
             };
@@ -621,12 +623,14 @@ namespace PredatorControlApp
                 };
                 _buildTarget.Controls.Add(_switchUsbCharging);
 
-                var tipUsb = new ToolTip();
-                tipUsb.SetToolTip(_lblUsbCharging, "Power-off USB Charging:\nKeeps the USB port with the battery/lightning icon powered when the laptop is off or sleeping to charge external devices (phone, earbuds, etc.).");
-                tipUsb.SetToolTip(_switchUsbCharging, "Power-off USB Charging:\nKeeps the USB port with the battery/lightning icon powered when the laptop is off or sleeping to charge external devices (phone, earbuds, etc.).");
+                _compatibilityTip.SetToolTip(_lblUsbCharging, "Power-off USB Charging:\nKeeps the USB port with the battery/lightning icon powered when the laptop is off or sleeping to charge external devices (phone, earbuds, etc.).");
+                _compatibilityTip.SetToolTip(_switchUsbCharging, "Power-off USB Charging:\nKeeps the USB port with the battery/lightning icon powered when the laptop is off or sleeping to charge external devices (phone, earbuds, etc.).");
 
                 _switchUsbCharging.CheckedChanged += async (s, e) =>
-                    await ChangeHardwareToggle(_switchUsbCharging, "UsbCharging", HardwareFeature.UsbCharging, value => _wmi.SetUsbCharging(value, SelectedUsbChargingCutoff()));
+                {
+                    int cutoff = SelectedUsbChargingCutoff();
+                    await ChangeHardwareToggle(_switchUsbCharging, "UsbCharging", HardwareFeature.UsbCharging, value => _wmi.SetUsbCharging(value, cutoff));
+                };
 
                 y += switchH + S(10);
                 _lblUsbChargingCutoff = MakeLabel("USB Charging Battery Cutoff", pad, y, FontBody, Color.FromArgb(120, 120, 135));
@@ -641,8 +645,9 @@ namespace PredatorControlApp
                 _cboUsbChargingCutoff.SelectedIndexChanged += async (_, _) =>
                 {
                     if (_loadingPreferences || _changingHardwareToggle || _switchUsbCharging == null) return;
+                    bool usbChecked = _switchUsbCharging.Checked;
                     int cutoff = SelectedUsbChargingCutoff();
-                    await Task.Run(() => _wmi.SetUsbCharging(_switchUsbCharging.Checked, cutoff));
+                    await Task.Run(() => _wmi.SetUsbCharging(usbChecked, cutoff));
                     _jelli?.PublishState();
                 };
                 _buildTarget.Controls.Add(_cboUsbChargingCutoff);
@@ -814,7 +819,8 @@ namespace PredatorControlApp
             _btnConfigureGames.Click += (s, e) =>
             {
                 using var form = new GameSyncForm(_gameSync, _maxHz, _wmi.Capabilities);
-                form.ShowDialog(this);
+                IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
+                form.ShowDialog(owner);
             };
 
             y += btnH + S(20);
@@ -969,6 +975,7 @@ namespace PredatorControlApp
         private void BuildCoolBoostControls(ref int y, HardwareCapabilities? capabilities = null)
         {
             int pad = S(24), switchH = S(30);
+            int startY = y;
             int start = _buildTarget.Controls.Count;
             var caps = capabilities ?? _wmi.Capabilities;
             if (caps.SupportsCoolBoost)
@@ -1013,6 +1020,7 @@ namespace PredatorControlApp
                 y += S(22);
             }
 
+            _coolBoostSectionHeight = y - startY;
             _coolBoostRows = _buildTarget.Controls.Cast<Control>().Skip(start).ToArray();
         }
 
@@ -1061,16 +1069,20 @@ namespace PredatorControlApp
                     indicator.AccessibleName = "Fixed keyboard backlight color";
                 }
                 y += S(28);
+                if (_brightnessSlider?.Parent == null) _brightnessSlider?.Dispose();
                 _brightnessSlider = new PredatorSlider { Minimum = 0, Maximum = 100, Value = 100 };
 
                 _lblKeyboardEvidence = MakeLabel(keyboardUi.Explanation, pad, y, FontBody, Color.Gray);
                 _lblKeyboardEvidence.AutoSize = false;
                 _lblKeyboardEvidence.Size = new Size(contentW, S(44));
                 y += S(44);
+                if (_rgbDropDown?.Parent == null) _rgbDropDown?.Dispose();
                 _rgbDropDown = new PredatorDropDown();
                 foreach (var name in RgbModeNames) _rgbDropDown.Items.Add(name);
                 SelectRgbMode(0);
+                if (_cboRgbProfiles?.Parent == null) _cboRgbProfiles?.Dispose();
                 _cboRgbProfiles = new PredatorDropDown();
+                if (_speedSlider?.Parent == null) _speedSlider?.Dispose();
                 _speedSlider = new PredatorSlider { Minimum = 1, Maximum = 100, Value = 50 };
             }
             else
@@ -1178,33 +1190,45 @@ namespace PredatorControlApp
                 _brightnessSlider.ValueChanged += (s, e) =>
                 {
                     if (_restoringLighting || !KeyboardControlProjection.From(_wmi.Capabilities).Brightness) return;
-                    _lblBrightHdr.Text = $"BRIGHTNESS: {_brightnessSlider.Value}%";
+                    int brightVal = _brightnessSlider.Value;
+                    _lblBrightHdr.Text = $"BRIGHTNESS: {brightVal}%";
                     DebounceHelper.Debounce("RgbBrightnessLive", () =>
                     {
-                        _wmi.SetBrightness((byte)_brightnessSlider.Value);
+                        _wmi.SetBrightness((byte)brightVal);
                     }, 40);
                 };
                 _brightnessSlider.ValueCommitted += (s, e) =>
                 {
                     if (_restoringLighting || !KeyboardControlProjection.From(_wmi.Capabilities).Brightness) return;
-                    _wmi.SetBrightness((byte)_brightnessSlider.Value);
-                    SaveState("Brightness", _brightnessSlider.Value);
+                    int brightVal = _brightnessSlider.Value;
+                    SaveState("Brightness", brightVal);
+                    DebounceHelper.Debounce("RgbBrightnessLive", () =>
+                    {
+                        _wmi.SetBrightness((byte)brightVal);
+                    }, 0);
                 };
 
                 _speedSlider.ValueChanged += (s, e) =>
                 {
                     if (_restoringLighting || !KeyboardControlProjection.From(_wmi.Capabilities).EffectSpeed) return;
-                    _lblSpeedHdr.Text = $"EFFECT SPEED: {_speedSlider.Value}%";
+                    int speedVal = _speedSlider.Value;
+                    byte mappedSpeed = GetMappedSpeed();
+                    _lblSpeedHdr.Text = $"EFFECT SPEED: {speedVal}%";
                     DebounceHelper.Debounce("RgbSpeedLive", () =>
                     {
-                        _wmi.SetSpeed(GetMappedSpeed());
+                        _wmi.SetSpeed(mappedSpeed);
                     }, 40);
                 };
                 _speedSlider.ValueCommitted += (s, e) =>
                 {
                     if (_restoringLighting || !KeyboardControlProjection.From(_wmi.Capabilities).EffectSpeed) return;
-                    _wmi.SetSpeed(GetMappedSpeed());
-                    SaveState("RGB_Speed", _speedSlider.Value);
+                    int speedVal = _speedSlider.Value;
+                    byte mappedSpeed = GetMappedSpeed();
+                    SaveState("RGB_Speed", speedVal);
+                    DebounceHelper.Debounce("RgbSpeedLive", () =>
+                    {
+                        _wmi.SetSpeed(mappedSpeed);
+                    }, 0);
                 };
 
                 _rgbDropDown.SelectedIndexChanged += (s, e) =>
@@ -1455,8 +1479,8 @@ namespace PredatorControlApp
                     {
                         if (_restoringLighting || _updatingChassisLogo) return;
                         byte brightness = (byte)_chassisLogoBrightnessSlider.Value;
-                        bool enabled = brightness > 0 && SelectedChassisLogoMode != ChassisLogoMode.Off;
-                        var mode = enabled && SelectedChassisLogoMode == ChassisLogoMode.Off ? ChassisLogoMode.Static : SelectedChassisLogoMode;
+                        bool enabled = brightness > 0;
+                        var mode = !enabled ? ChassisLogoMode.Off : (SelectedChassisLogoMode == ChassisLogoMode.Off ? ChassisLogoMode.Static : SelectedChassisLogoMode);
                         byte speed = (byte)(_chassisLogoSpeedSlider?.Value ?? 1);
                         await ApplyChassisLogoFromClassicAsync(enabled, mode, _chassisLogoColor, brightness, speed);
                     };
@@ -1522,6 +1546,8 @@ namespace PredatorControlApp
             if (_lblExternalDisplayHdr != null)
                 _lblExternalDisplayHdr.Visible = hasExternal;
 
+            foreach (Control c in _pnlExternalMonitors.Controls.Cast<Control>().ToArray())
+                c.Dispose();
             _pnlExternalMonitors.Controls.Clear();
             _pnlExternalMonitors.Height = 0;
 
@@ -1642,7 +1668,11 @@ namespace PredatorControlApp
 
         private void ApplyExternalDisplayMode(string gdiName, int hz)
         {
-            DisplayCcdController.SetExternalRefreshRate(gdiName, hz);
+            if (DisplayCcdController.SetExternalRefreshRate(gdiName, hz))
+            {
+                RefreshExternalMonitorSection(isInitialBuild: false);
+                _jelli?.PublishState();
+            }
         }
 
         private void MakeSectionHeader(string label, int x, int y)
@@ -2068,9 +2098,10 @@ namespace PredatorControlApp
 
             if (WindowState == FormWindowState.Minimized)
             {
-                _telemetryService?.SetPollingState(false);
+                bool keepThermalPolling = GetCurrentFanByte() == 0x03;
+                _telemetryService?.SetPollingState(keepThermalPolling);
             }
-            else if (WindowState == FormWindowState.Normal)
+            else
             {
                 _telemetryService?.SetPollingState(true);
             }

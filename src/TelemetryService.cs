@@ -76,7 +76,9 @@ namespace PredatorControlApp
 
         private PerformanceCounter? _cpuPowerCounter;
         private bool _cpuPowerInitAttempted;
+        private long _cpuPowerRetryAfter;
         private PerformanceCounter? _cpuFrequencyCounter;
+        private PerformanceCounter? _cpuPerfCounter;
         private bool _cpuFrequencyInitAttempted;
         private long _cpuFrequencyRetryAfter;
 
@@ -97,12 +99,20 @@ namespace PredatorControlApp
                         _cpuFrequencyCounter = new PerformanceCounter(
                             "Processor Information", "Processor Frequency", totalInstance, true);
                         _cpuFrequencyCounter.NextValue();
+                        if (category.CounterExists("% Processor Performance"))
+                        {
+                            _cpuPerfCounter = new PerformanceCounter(
+                                "Processor Information", "% Processor Performance", totalInstance, true);
+                            _cpuPerfCounter.NextValue();
+                        }
                     }
                 }
                 catch
                 {
                     _cpuFrequencyCounter?.Dispose();
                     _cpuFrequencyCounter = null;
+                    _cpuPerfCounter?.Dispose();
+                    _cpuPerfCounter = null;
                 }
             }
 
@@ -110,6 +120,12 @@ namespace PredatorControlApp
             {
                 if (_cpuFrequencyCounter == null) return null;
                 float mhz = _cpuFrequencyCounter.NextValue();
+                if (_cpuPerfCounter != null)
+                {
+                    float perfPct = _cpuPerfCounter.NextValue();
+                    if (float.IsFinite(perfPct) && perfPct is > 0 and <= 500)
+                        mhz *= perfPct / 100f;
+                }
                 return float.IsFinite(mhz) && mhz is >= 100 and <= 10000
                     ? (int)Math.Round(mhz)
                     : null;
@@ -118,6 +134,8 @@ namespace PredatorControlApp
             {
                 _cpuFrequencyCounter?.Dispose();
                 _cpuFrequencyCounter = null;
+                _cpuPerfCounter?.Dispose();
+                _cpuPerfCounter = null;
                 _cpuFrequencyRetryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
                 return null;
             }
@@ -125,9 +143,11 @@ namespace PredatorControlApp
 
         private float? GetCpuPower()
         {
-            if (!_cpuPowerInitAttempted)
+            if (_cpuPowerCounter == null &&
+                (!_cpuPowerInitAttempted || Stopwatch.GetTimestamp() >= _cpuPowerRetryAfter))
             {
                 _cpuPowerInitAttempted = true;
+                _cpuPowerRetryAfter = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
                 try
                 {
                     _cpuPowerCounter = new PerformanceCounter("Energy Meter", "Power", "rapl_package0_pkg", true);
@@ -150,6 +170,7 @@ namespace PredatorControlApp
                     }
                     catch
                     {
+                        _cpuPowerCounter?.Dispose();
                         _cpuPowerCounter = null;
                     }
                 }
@@ -165,7 +186,12 @@ namespace PredatorControlApp
                         return mw / 1000.0f; // mW to Watts
                     }
                 }
-                catch { }
+                catch
+                {
+                    _cpuPowerCounter?.Dispose();
+                    _cpuPowerCounter = null;
+                    _cpuPowerRetryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+                }
             }
 
             return null;
@@ -174,6 +200,8 @@ namespace PredatorControlApp
         private readonly WmiController _wmi;
         private readonly Action<TelemetrySnapshot> _onSnapshot;
         private readonly CancellationTokenSource _cts = new();
+        private readonly SemaphoreSlim _wakeSignal = new(0, 1);
+        private readonly object _pollLock = new();
         private Task _worker = Task.CompletedTask;
 
         private volatile int _pollIntervalMs = 1000;
@@ -198,24 +226,36 @@ namespace PredatorControlApp
 
         public void SetPollingState(bool isFast)
         {
-            _isFastPolling = isFast;
-            UpdatePollInterval();
+            lock (_pollLock)
+            {
+                _isFastPolling = isFast;
+                UpdatePollInterval(wakeIfFaster: isFast);
+            }
         }
 
         public void SetOverlayActive(bool active)
         {
-            _isOverlayActive = active;
-            UpdatePollInterval();
+            lock (_pollLock)
+            {
+                _isOverlayActive = active;
+                UpdatePollInterval(wakeIfFaster: active);
+            }
         }
 
-        private void UpdatePollInterval()
+        private void UpdatePollInterval(bool wakeIfFaster)
         {
-            if (_isOverlayActive)
-                _pollIntervalMs = 500;
-            else if (_isFastPolling)
-                _pollIntervalMs = 1000;
-            else
-                _pollIntervalMs = 10000;
+            int previous = _pollIntervalMs;
+            int next = _isOverlayActive ? 500 : _isFastPolling ? 1000 : 10000;
+            _pollIntervalMs = next;
+            if ((wakeIfFaster || next < previous) && !_disposed)
+            {
+                try
+                {
+                    if (_wakeSignal.CurrentCount == 0)
+                        _wakeSignal.Release();
+                }
+                catch { }
+            }
         }
 
         public void SetSensorMask(bool includeGpu)
@@ -345,7 +385,7 @@ namespace PredatorControlApp
                         }
                         catch { }
 
-                        await Task.Delay(_pollIntervalMs, token);
+                        await _wakeSignal.WaitAsync(_pollIntervalMs, token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -374,24 +414,28 @@ namespace PredatorControlApp
 
             try { _cts.Cancel(); } catch { }
 
-            // Wait briefly for the worker to leave its loop before releasing the token source.
-            // Never block the UI thread indefinitely: a stuck WMI call must not hang shutdown.
-            bool stopped = false;
-            try { stopped = _worker.Wait(TimeSpan.FromSeconds(3)); }
-            catch (AggregateException) { stopped = true; } // worker faulted/cancelled == finished
-            catch { }
-
-            if (stopped)
+            // Avoid blocking the UI thread; clean up counters and signals once the worker exits.
+            if (_worker.IsCompleted)
             {
-                _cpuPowerCounter?.Dispose();
-                _cpuFrequencyCounter?.Dispose();
-                _cts.Dispose();
+                CleanupResources();
             }
             else
             {
-                // Worker still busy in a sensor read; dispose once it actually finishes.
-                _worker.ContinueWith(_ => { try { _cpuPowerCounter?.Dispose(); _cpuFrequencyCounter?.Dispose(); _cts.Dispose(); } catch { } }, TaskScheduler.Default);
+                _worker.ContinueWith(_ => CleanupResources(), TaskScheduler.Default);
             }
+        }
+
+        private void CleanupResources()
+        {
+            try
+            {
+                _cpuPowerCounter?.Dispose();
+                _cpuFrequencyCounter?.Dispose();
+                _cpuPerfCounter?.Dispose();
+                _wakeSignal.Dispose();
+                _cts.Dispose();
+            }
+            catch { }
         }
     }
 }

@@ -22,6 +22,9 @@ internal static class VerifiedAcerProtocol
     internal static bool ReviewedService(ServiceEvidence? service) => service is { Exists: true, Running: true, Trusted: true, ProcessId: > 0 } &&
         ((string.Equals(service.BinarySha256, CentralSha256, StringComparison.OrdinalIgnoreCase) && string.Equals(service.ProtocolBinarySha256, AgentSha256, StringComparison.OrdinalIgnoreCase)) ||
          (string.Equals(service.BinarySha256, CentralSha256_2108, StringComparison.OrdinalIgnoreCase) && string.Equals(service.ProtocolBinarySha256, AgentSha256_2108, StringComparison.OrdinalIgnoreCase)));
+    internal static bool Is2108Service(ServiceEvidence? service) => service is { Exists: true, Running: true, Trusted: true, ProcessId: > 0 } &&
+        string.Equals(service.BinarySha256, CentralSha256_2108, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(service.ProtocolBinarySha256, AgentSha256_2108, StringComparison.OrdinalIgnoreCase);
     internal static bool ReviewedAttestedBinary(string hash) => ReviewedAgent(hash) ||
         string.Equals(hash, CentralSha256, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(hash, CentralSha256_2108, StringComparison.OrdinalIgnoreCase);
@@ -150,7 +153,7 @@ internal static class VerifiedAcerProtocol
             {
                 0 => HardwareWriteGate.InScope(HardwareFeature.FanAuto, FanBackend),
                 1 => HardwareWriteGate.InScope(HardwareFeature.FanMax, FanBackend),
-                2 => HardwareWriteGate.InScope(HardwareFeature.FanManual, FanBackend),
+                2 => HardwareWriteGate.InScope(HardwareFeature.FanManual, FanBackend) || HardwareWriteGate.InScope(HardwareFeature.AuxFan, FanBackend),
                 _ => false
             };
             if (function.GetString() != "FAN_CONTROL" || !fanScope || parameter.EnumerateObject().Count() != 2 ||
@@ -206,13 +209,16 @@ internal static class VerifiedAcerProtocol
         if (!TryGetCpuGpuFans(fans, out var cpu, out var gpu) || customData.ValueKind != JsonValueKind.Array || customData.GetArrayLength() != fans.Count)
             return false;
         bool cpuFound = false, gpuFound = false;
+        var seen = new HashSet<(int, string)>();
         foreach (var item in customData.EnumerateArray())
         {
             if (!ReadInt(item, "fan_index", out int index) || !item.TryGetProperty("fan_name", out var name) || name.ValueKind != JsonValueKind.String ||
                 !ReadInt(item, "fan_custom_speed", out int speed)) return false;
-            if (index == cpu.Index && name.GetString() == cpu.Name && speed == cpuSpeed) cpuFound = true;
-            else if (index == gpu.Index && name.GetString() == gpu.Name && speed == gpuSpeed) gpuFound = true;
-            else return false;
+            string fanName = name.GetString()!;
+            if (!seen.Add((index, fanName))) return false;
+            if (index == cpu.Index && fanName == cpu.Name && speed == cpuSpeed) cpuFound = true;
+            else if (index == gpu.Index && fanName == gpu.Name && speed == gpuSpeed) gpuFound = true;
+            else if (!fans.Any(f => f.Index == index && f.Name == fanName)) return false;
         }
         return cpuFound && gpuFound;
     }
@@ -223,6 +229,22 @@ internal static class VerifiedAcerProtocol
         foreach (var item in customData.EnumerateArray())
             if (!ReadInt(item, "fan_custom_auto", out int automatic) || automatic != 0) return false;
         return true;
+    }
+
+    internal static bool AllFansManual(JsonElement customData, IReadOnlyList<OemFanChannel> fans)
+    {
+        if (!TryGetCpuGpuFans(fans, out var cpu, out var gpu)) return AllFansManual(customData);
+        if (customData.ValueKind != JsonValueKind.Array || customData.GetArrayLength() != fans.Count) return false;
+        bool cpuManual = false, gpuManual = false;
+        foreach (var item in customData.EnumerateArray())
+        {
+            if (!ReadInt(item, "fan_index", out int index) || !item.TryGetProperty("fan_name", out var name) || name.ValueKind != JsonValueKind.String ||
+                !ReadInt(item, "fan_custom_auto", out int automatic)) return false;
+            string fanName = name.GetString()!;
+            if (index == cpu.Index && fanName == cpu.Name) { if (automatic != 0) return false; cpuManual = true; }
+            else if (index == gpu.Index && fanName == gpu.Name) { if (automatic != 0) return false; gpuManual = true; }
+        }
+        return cpuManual && gpuManual;
     }
 
     private static bool TryGetByteSafe(this JsonElement value, out byte number)

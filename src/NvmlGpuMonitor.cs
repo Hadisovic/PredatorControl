@@ -76,6 +76,7 @@ namespace PredatorControlApp
 
         private static readonly object _lock = new();
         private static bool _initialized;
+        private static bool _shuttingDown;
         private static IntPtr _library;
         private static long _retryAfter;
         private static IntPtr _deviceHandle = IntPtr.Zero;
@@ -85,7 +86,10 @@ namespace PredatorControlApp
             get
             {
                 EnsureInitialized();
-                return _initialized && _deviceHandle != IntPtr.Zero;
+                lock (_lock)
+                {
+                    return !_shuttingDown && _initialized && _deviceHandle != IntPtr.Zero;
+                }
             }
         }
 
@@ -93,9 +97,10 @@ namespace PredatorControlApp
         {
             lock (_lock)
             {
-                if (_initialized || Stopwatch.GetTimestamp() < _retryAfter) return;
+                if (_shuttingDown || _initialized || Stopwatch.GetTimestamp() < _retryAfter) return;
                 _retryAfter = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
 
+                bool nvmlInited = false;
                 try
                 {
                     // Load nvml.dll strictly via fully-qualified System32 path with LOAD_LIBRARY_SEARCH_SYSTEM32
@@ -109,6 +114,7 @@ namespace PredatorControlApp
                     {
                         return;
                     }
+                    nvmlInited = true;
 
                     rc = nvmlDeviceGetHandleByIndex_v2(0, out _deviceHandle);
                     if (rc != 0 || _deviceHandle == IntPtr.Zero)
@@ -122,6 +128,7 @@ namespace PredatorControlApp
                 }
                 catch
                 {
+                    if (nvmlInited) try { nvmlShutdown(); } catch { }
                     _deviceHandle = IntPtr.Zero;
                 }
             }
@@ -176,8 +183,10 @@ namespace PredatorControlApp
                         vramTotal = mem.total / (1024f * 1024f * 1024f);
                     }
 
-                    if (NeedsReconnect(powerStatus) || NeedsReconnect(usageStatus) || NeedsReconnect(tempStatus) ||
-                        NeedsReconnect(clockStatus) || NeedsReconnect(memoryStatus))
+                    bool anyFatal = NeedsReconnect(powerStatus) || NeedsReconnect(usageStatus) || NeedsReconnect(tempStatus) ||
+                        NeedsReconnect(clockStatus) || NeedsReconnect(memoryStatus);
+                    bool allFailed = powerStatus != 0 && usageStatus != 0 && tempStatus != 0 && clockStatus != 0 && memoryStatus != 0;
+                    if (anyFatal || allFailed)
                     {
                         ReconnectLater();
                         return (null, null, null, null, null, null);
@@ -192,9 +201,9 @@ namespace PredatorControlApp
             }
         }
 
-        // NVML: uninitialized, invalid argument (stale handle), GPU lost, reset required, unknown.
-        // Not-supported channels are left missing and do not repeatedly initialize the driver.
-        internal static bool NeedsReconnect(int status) => status is 1 or 2 or 15 or 16 or 999;
+        // NVML fatal session errors: uninitialized (1), GPU lost (15), reset required (16).
+        // Single-channel 999/3/2 (e.g. D3cold or unsupported mobile SKU channel) leaves that metric null without tearing down NVML.
+        internal static bool NeedsReconnect(int status) => status is 1 or 15 or 16;
 
         private static void ReconnectLater()
         {
@@ -240,13 +249,14 @@ namespace PredatorControlApp
         {
             lock (_lock)
             {
+                _shuttingDown = true;
                 if (_initialized)
                 {
                     try { nvmlShutdown(); } catch { }
                     _initialized = false;
                     _deviceHandle = IntPtr.Zero;
                 }
-                _retryAfter = 0;
+                _retryAfter = long.MaxValue;
             }
         }
     }

@@ -28,16 +28,19 @@ namespace PredatorControlApp
 
         private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
         private const int ERROR_SUCCESS = 0;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
 
         private const int ENUM_CURRENT_SETTINGS = -1;
         private const int CDS_UPDATEREGISTRY = 0x01;
         private const int CDS_TEST = 0x02;
         private const int DISP_CHANGE_SUCCESSFUL = 0;
 
+        private const int DM_DISPLAYORIENTATION = 0x00000080;
         private const int DM_BITSPERPEL = 0x040000;
         private const int DM_PELSWIDTH = 0x080000;
         private const int DM_PELSHEIGHT = 0x100000;
         private const int DM_DISPLAYFREQUENCY = 0x400000;
+        private const int DM_DISPLAYFIXEDOUTPUT = 0x20000000;
         private const int DM_INTERLACED = 0x02;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -210,6 +213,28 @@ namespace PredatorControlApp
 
         #endregion
 
+        private static bool TryQueryActivePaths(out DISPLAYCONFIG_PATH_INFO[] paths, out uint pathCount)
+        {
+            paths = Array.Empty<DISPLAYCONFIG_PATH_INFO>();
+            pathCount = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                int error = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pCount, out uint mCount);
+                if (error != ERROR_SUCCESS || pCount == 0) return false;
+                var p = new DISPLAYCONFIG_PATH_INFO[pCount];
+                var m = new DISPLAYCONFIG_MODE_INFO[mCount];
+                error = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pCount, p, ref mCount, m, IntPtr.Zero);
+                if (error == ERROR_SUCCESS)
+                {
+                    paths = p;
+                    pathCount = pCount;
+                    return true;
+                }
+                if (error != ERROR_INSUFFICIENT_BUFFER) return false;
+            }
+            return false;
+        }
+
         /// <summary>
         /// Finds the GDI device name (e.g. "\\.\DISPLAY1") of the internal laptop display (eDP/LVDS)
         /// using the Win32 CCD API.
@@ -218,14 +243,7 @@ namespace PredatorControlApp
         {
             try
             {
-                int error = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount);
-                if (error != ERROR_SUCCESS || pathCount == 0) return null;
-
-                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-
-                error = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
-                if (error != ERROR_SUCCESS) return null;
+                if (!TryQueryActivePaths(out var paths, out uint pathCount)) return null;
 
                 for (int i = 0; i < pathCount; i++)
                 {
@@ -263,49 +281,42 @@ namespace PredatorControlApp
         }
 
         /// <summary>
-        /// Returns the current refresh rate (Hz) of the internal panel. Falls back to primary monitor if not detected.
+        /// Returns the current refresh rate (Hz) of the target display (or internal panel when omitted).
         /// </summary>
         public static int GetCurrentRefreshRate(string? gdiDeviceName = null)
         {
+            bool explicitTarget = !string.IsNullOrEmpty(gdiDeviceName);
             gdiDeviceName ??= GetInternalDisplayGdiName();
+            if (string.IsNullOrEmpty(gdiDeviceName)) return 60;
             DEVMODE dm = new();
             dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
             if (EnumDisplaySettings(gdiDeviceName, ENUM_CURRENT_SETTINGS, ref dm))
             {
-                return dm.dmDisplayFrequency > 0 ? dm.dmDisplayFrequency : 60;
-            }
-
-            // Fallback to primary display if specific display query fails
-            if (gdiDeviceName != null && EnumDisplaySettings(null, ENUM_CURRENT_SETTINGS, ref dm))
-            {
-                return dm.dmDisplayFrequency > 0 ? dm.dmDisplayFrequency : 60;
+                return dm.dmDisplayFrequency > 1 ? dm.dmDisplayFrequency : 60;
             }
 
             return 60;
         }
 
         /// <summary>
-        /// Enumerates all supported refresh rates on the internal panel at current resolution geometry.
+        /// Enumerates all supported refresh rates on the target display at current resolution geometry.
         /// </summary>
         public static List<int> GetSupportedRefreshRates(string? gdiDeviceName = null)
         {
             var rates = new SortedSet<int>();
             gdiDeviceName ??= GetInternalDisplayGdiName();
+            if (string.IsNullOrEmpty(gdiDeviceName)) return new List<int> { 60 };
 
             DEVMODE cur = new();
             cur.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
             if (!EnumDisplaySettings(gdiDeviceName, ENUM_CURRENT_SETTINGS, ref cur))
-            {
-                if (!EnumDisplaySettings(null, ENUM_CURRENT_SETTINGS, ref cur))
-                    return new List<int> { 60 };
-                gdiDeviceName = null;
-            }
+                return new List<int> { 60 };
 
             DEVMODE dm = new();
             dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
             for (int modeNum = 0; EnumDisplaySettings(gdiDeviceName, modeNum, ref dm); modeNum++)
             {
-                if (IsSameGeometry(dm, cur) && dm.dmDisplayFrequency > 0)
+                if (IsSameGeometry(dm, cur) && dm.dmDisplayFrequency > 1)
                 {
                     rates.Add(dm.dmDisplayFrequency);
                 }
@@ -329,24 +340,24 @@ namespace PredatorControlApp
             a.dmPelsWidth == b.dmPelsWidth &&
             a.dmPelsHeight == b.dmPelsHeight &&
             a.dmBitsPerPel == b.dmBitsPerPel &&
+            a.dmDisplayOrientation == b.dmDisplayOrientation &&
+            a.dmDisplayFixedOutput == b.dmDisplayFixedOutput &&
             (a.dmDisplayFlags & DM_INTERLACED) == 0;
 
         /// <summary>
-        /// Switches the internal display's refresh rate specifically via ChangeDisplaySettingsEx.
+        /// Switches the target display's refresh rate specifically via ChangeDisplaySettingsEx.
         /// </summary>
         public static bool SetRefreshRate(int hz, string? gdiDeviceName = null)
         {
-            if (hz <= 0) return false;
+            if (hz <= 1) return false;
 
             gdiDeviceName ??= GetInternalDisplayGdiName();
+            if (string.IsNullOrEmpty(gdiDeviceName)) return false;
 
             DEVMODE cur = new();
             cur.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
             if (!EnumDisplaySettings(gdiDeviceName, ENUM_CURRENT_SETTINGS, ref cur))
-            {
-                if (!EnumDisplaySettings(null, ENUM_CURRENT_SETTINGS, ref cur)) return false;
-                gdiDeviceName = null;
-            }
+                return false;
 
             if (cur.dmDisplayFrequency == hz) return true;
 
@@ -368,7 +379,8 @@ namespace PredatorControlApp
 
             DEVMODE target = match.Value;
             target.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
-            target.dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+            target.dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY |
+                (target.dmFields & (DM_DISPLAYORIENTATION | DM_DISPLAYFIXEDOUTPUT));
 
             if (ChangeDisplaySettingsEx(gdiDeviceName, ref target, IntPtr.Zero, CDS_TEST, IntPtr.Zero) != DISP_CHANGE_SUCCESSFUL)
                 return false;
@@ -397,20 +409,15 @@ namespace PredatorControlApp
         public static List<ExternalMonitorInfo> GetExternalMonitors()
         {
             var result = new List<ExternalMonitorInfo>();
+            var seenGdiNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                int error = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount);
-                if (error != ERROR_SUCCESS || pathCount == 0) return result;
-
-                var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
-                var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
-                error = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
-                if (error != ERROR_SUCCESS) return result;
+                if (!TryQueryActivePaths(out var paths, out uint pathCount)) return result;
 
                 for (int i = 0; i < pathCount; i++)
                 {
                     var tech = paths[i].targetInfo.outputTechnology;
-                    if (IsInternalTechnology(tech)) continue; // Skip built-in panel
+                    if (IsInternalTechnology(tech) || tech == DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY.DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL) continue; // Skip built-in panel & virtual displays
 
                     // Get the GDI device name (e.g. "\\.\DISPLAY2") via source name query
                     var sourceName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME();
@@ -421,7 +428,7 @@ namespace PredatorControlApp
 
                     if (DisplayConfigGetDeviceInfo(ref sourceName) != ERROR_SUCCESS) continue;
                     string gdiName = sourceName.viewGdiDeviceName;
-                    if (string.IsNullOrEmpty(gdiName)) continue;
+                    if (string.IsNullOrEmpty(gdiName) || !seenGdiNames.Add(gdiName)) continue;
 
                     // Get the human-readable monitor name (e.g. "DELL U2723D") via target name query
                     var targetName = new DISPLAYCONFIG_TARGET_DEVICE_NAME();

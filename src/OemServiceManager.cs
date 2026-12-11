@@ -62,8 +62,90 @@ namespace PredatorControlApp
             }
             return ok;
         }
-        private static readonly Dictionary<string, (DateTime Stamp, bool Trusted)> ServiceTrust = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, (DateTime Stamp, long Length, bool Trusted)> ServiceTrust = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, (DateTime Stamp, long Length, string Hash)> ServiceHashes = new(StringComparer.OrdinalIgnoreCase);
+        private sealed record CachedEvidence(uint Pid, string Path, DateTime Stamp, long Length, DateTimeOffset VerifiedAtUtc, ServiceEvidence Evidence);
+        private static readonly Dictionary<string, CachedEvidence> EvidenceCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan EvidenceCacheTtl = TimeSpan.FromSeconds(60);
+
+        private const uint SC_MANAGER_CONNECT = 0x0001;
+        private const uint SERVICE_QUERY_STATUS = 0x0004;
+        private const int SC_STATUS_PROCESS_INFO = 0;
+        private const uint SERVICE_RUNNING = 4;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SERVICE_STATUS_PROCESS
+        {
+            public uint dwServiceType;
+            public uint dwCurrentState;
+            public uint dwControlsAccepted;
+            public uint dwWin32ExitCode;
+            public uint dwServiceSpecificExitCode;
+            public uint dwCheckPoint;
+            public uint dwWaitHint;
+            public uint dwProcessId;
+            public uint dwServiceFlags;
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenSCManagerW(string? lpMachineName, string? lpDatabaseName, uint dwDesiredAccess);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenServiceW(IntPtr hSCManager, string lpServiceName, uint dwDesiredAccess);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryServiceStatusEx(IntPtr hService, int infoLevel, out SERVICE_STATUS_PROCESS lpBuffer, int cbBufSize, out int pcbBytesNeeded);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseServiceHandle(IntPtr hSCObject);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_BASIC_INFORMATION
+        {
+            public IntPtr ExitStatus;
+            public IntPtr PebBaseAddress;
+            public UIntPtr AffinityMask;
+            public IntPtr BasePriority;
+            public UIntPtr UniqueProcessId;
+            public UIntPtr InheritedFromUniqueProcessId;
+        }
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass, ref PROCESS_BASIC_INFORMATION processInformation, int processInformationLength, out int returnLength);
+
+        private static bool TryQueryServiceStatus(string name, out bool exists, out bool running, out uint pid)
+        {
+            exists = false;
+            running = false;
+            pid = 0;
+            IntPtr scm = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
+            if (scm == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr svc = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
+                if (svc == IntPtr.Zero)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == 1060) return true; // ERROR_SERVICE_DOES_NOT_EXIST
+                    return false;
+                }
+                try
+                {
+                    exists = true;
+                    if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, out var status, Marshal.SizeOf<SERVICE_STATUS_PROCESS>(), out _))
+                    {
+                        running = status.dwCurrentState == SERVICE_RUNNING;
+                        pid = running ? status.dwProcessId : 0;
+                        return true;
+                    }
+                }
+                finally { CloseServiceHandle(svc); }
+            }
+            finally { CloseServiceHandle(scm); }
+            return false;
+        }
 
         private static string? BinaryFingerprint(string path)
         {
@@ -74,22 +156,24 @@ namespace PredatorControlApp
                 lock (ServiceHashes)
                 {
                     if (ServiceHashes.TryGetValue(path, out var cached) && cached.Stamp == info.LastWriteTimeUtc && cached.Length == info.Length) return cached.Hash;
-                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    string hash = Convert.ToHexString(SHA256.HashData(stream));
-                    ServiceHashes[path] = (info.LastWriteTimeUtc, info.Length, hash);
-                    return hash;
                 }
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                string hash = Convert.ToHexString(SHA256.HashData(stream));
+                lock (ServiceHashes)
+                {
+                    ServiceHashes[path] = (info.LastWriteTimeUtc, info.Length, hash);
+                }
+                return hash;
             }
             catch { return null; }
         }
 
         private static uint ReadServiceProcessId(string name)
         {
+            if (TryQueryServiceStatus(name, out bool exists, out bool running, out uint pid))
+                return exists && running ? pid : 0;
             try
             {
-                // ServiceController.ServiceHandle asks for broader access than discovery
-                // needs. Query the PID independently so limited access cannot hide an
-                // otherwise installed/running service from diagnostics.
                 using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\CIMV2"),
                     new ObjectQuery($"SELECT ProcessId FROM Win32_Service WHERE Name='{name}'"),
                     new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(2) });
@@ -114,32 +198,99 @@ namespace PredatorControlApp
 
         private static ServiceEvidence ReadEvidenceCore(string name, bool refreshFingerprint = false)
         {
+            bool exists = false;
+            bool running = false;
+            uint pid = 0;
+
+            if (TryQueryServiceStatus(name, out bool scmExists, out bool scmRunning, out uint scmPid))
+            {
+                if (!scmExists) return new(name, false, false, false);
+                exists = true;
+                running = scmRunning;
+                pid = scmPid;
+            }
+            else
+            {
+                try
+                {
+                    using var controller = new ServiceController(name);
+                    running = controller.Status == ServiceControllerStatus.Running;
+                    exists = true;
+                    pid = running ? ReadServiceProcessId(name) : 0;
+                }
+                catch { return new(name, false, false, false); }
+            }
+
+            if (!exists) return new(name, false, false, false);
+
+            string path = "";
             try
             {
-                using var controller = new ServiceController(name);
-                bool running = controller.Status == ServiceControllerStatus.Running;
                 using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name);
                 string image = Environment.ExpandEnvironmentVariables(key?.GetValue("ImagePath") as string ?? "").Trim();
-                string path = ParseExePath(image);
-                string worker = Path.Combine(Path.GetDirectoryName(path) ?? "", "AcerAgentService.exe");
-                if (refreshFingerprint)
-                {
-                    // Installer replacement can preserve timestamps and length. Discovery
-                    // and write authorization revalidate bytes and signatures explicitly.
-                    lock (ServiceTrust) { ServiceTrust.Remove(path); ServiceTrust.Remove(worker); }
-                    lock (ServiceHashes) { ServiceHashes.Remove(path); ServiceHashes.Remove(worker); }
-                }
-                bool trusted = IsAcerSignedBinary(path);
-                string? protocolHash = null;
-                if (trusted && name == "AASSvc")
-                {
-                    if (IsAcerSignedBinary(worker)) protocolHash = BinaryFingerprint(worker);
-                }
-                uint pid = running ? ReadServiceProcessId(name) : 0;
-                return new(name, true, running, trusted, Version: trusted ? FileVersionInfo.GetVersionInfo(path).FileVersion : null,
-                    BinarySha256: trusted ? BinaryFingerprint(path) : null, ProcessId: pid, ProtocolBinarySha256: protocolHash);
+                path = ParseExePath(image);
             }
-            catch { return new(name, false, false, false); }
+            catch { }
+
+            DateTime stamp = default;
+            long length = -1;
+            if (!string.IsNullOrEmpty(path))
+            {
+                try
+                {
+                    var fi = new FileInfo(path);
+                    if (fi.Exists) { stamp = fi.LastWriteTimeUtc; length = fi.Length; }
+                }
+                catch { }
+            }
+
+            lock (EvidenceCache)
+            {
+                if (EvidenceCache.TryGetValue(name, out var cached) &&
+                    cached.Pid == pid &&
+                    string.Equals(cached.Path, path, StringComparison.OrdinalIgnoreCase) &&
+                    cached.Stamp == stamp &&
+                    cached.Length == length &&
+                    cached.Evidence.Running == running &&
+                    (!refreshFingerprint || DateTimeOffset.UtcNow - cached.VerifiedAtUtc < EvidenceCacheTtl))
+                {
+                    return cached.Evidence;
+                }
+            }
+
+            string worker = !string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(Path.GetDirectoryName(path))
+                ? Path.Combine(Path.GetDirectoryName(path)!, "AcerAgentService.exe")
+                : "";
+
+            if (refreshFingerprint && !string.IsNullOrEmpty(path))
+            {
+                lock (ServiceTrust) { ServiceTrust.Remove(path); if (!string.IsNullOrEmpty(worker)) ServiceTrust.Remove(worker); }
+                lock (ServiceHashes) { ServiceHashes.Remove(path); if (!string.IsNullOrEmpty(worker)) ServiceHashes.Remove(worker); }
+            }
+
+            bool trusted = !string.IsNullOrEmpty(path) && IsAcerSignedBinary(path);
+            string? protocolHash = null;
+            if (trusted && string.Equals(name, "AASSvc", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(worker))
+            {
+                if (IsAcerSignedBinary(worker)) protocolHash = BinaryFingerprint(worker);
+            }
+
+            string? version = null;
+            if (trusted && !string.IsNullOrEmpty(path))
+            {
+                try { version = FileVersionInfo.GetVersionInfo(path).FileVersion; }
+                catch { }
+            }
+
+            string? binarySha = trusted && !string.IsNullOrEmpty(path) ? BinaryFingerprint(path) : null;
+            var evidence = new ServiceEvidence(name, true, running, trusted, Version: version,
+                BinarySha256: binarySha, ProcessId: pid, ProtocolBinarySha256: protocolHash);
+
+            lock (EvidenceCache)
+            {
+                EvidenceCache[name] = new CachedEvidence(pid, path, stamp, length, DateTimeOffset.UtcNow, evidence);
+            }
+            return evidence;
         }
 
         // Quoted paths are taken verbatim; unquoted ones must resolve to an existing file at some ".exe" boundary.
@@ -165,8 +316,9 @@ namespace PredatorControlApp
             try
             {
 #pragma warning disable SYSLIB0057
-                using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(catPath));
+                using var rawCert = X509Certificate.CreateFromSignedFile(catPath);
 #pragma warning restore SYSLIB0057
+                using var cert = new X509Certificate2(rawCert);
                 string name = cert.GetNameInfo(X509NameType.SimpleName, false);
                 return name.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
                        name.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase);
@@ -177,67 +329,108 @@ namespace PredatorControlApp
         private static bool IsAcerSignedBinary(string path)
         {
             if (string.IsNullOrEmpty(path) || !SecureLaunch.IsAdminOnly(path)) return false;
+            DateTime stamp;
+            long length;
+            try
+            {
+                var fi = new FileInfo(path);
+                if (!fi.Exists) return false;
+                stamp = fi.LastWriteTimeUtc;
+                length = fi.Length;
+            }
+            catch { return false; }
+
             lock (ServiceTrust)
             {
-                DateTime stamp = File.GetLastWriteTimeUtc(path);
-                if (ServiceTrust.TryGetValue(path, out var cached) && cached.Stamp == stamp) return cached.Trusted;
-                bool trusted = false;
-                if (File.Exists(path) && VerifyWinTrust(path) == 0)
+                if (ServiceTrust.TryGetValue(path, out var cached) && cached.Stamp == stamp && cached.Length == length) return cached.Trusted;
+            }
+
+            bool trusted = false;
+            try
+            {
+                if (VerifyWinTrust(path) == 0)
                 {
 #pragma warning disable SYSLIB0057
-                    using var cert = new X509Certificate2(X509Certificate.CreateFromSignedFile(path));
+                    using var rawCert = X509Certificate.CreateFromSignedFile(path);
 #pragma warning restore SYSLIB0057
+                    using var cert = new X509Certificate2(rawCert);
                     string publisher = cert.GetNameInfo(X509NameType.SimpleName, false);
                     trusted = publisher.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
-                        publisher.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase) &&
-                        BinaryFingerprint(path) is string reviewed && VerifiedAcerProtocol.ReviewedAttestedBinary(reviewed);
+                        (publisher.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase) &&
+                        BinaryFingerprint(path) is string reviewed && VerifiedAcerProtocol.ReviewedAttestedBinary(reviewed));
                 }
-                ServiceTrust[path] = (stamp, trusted);
-                return trusted;
+                else if (TryVerifyCatalogSignedBinary(path, out string? catPublisher))
+                {
+                    trusted = catPublisher!.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
+                        (catPublisher.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase) &&
+                        BinaryFingerprint(path) is string reviewed && VerifiedAcerProtocol.ReviewedAttestedBinary(reviewed));
+                }
             }
+            catch { trusted = false; }
+
+            lock (ServiceTrust)
+            {
+                ServiceTrust[path] = (stamp, length, trusted);
+            }
+            return trusted;
         }
 
         // AASSvc (AcerCentralService.exe) spawns AcerAgentService.exe, which owns the TCP port and pipe.
         private static readonly string[] AgentWorkerImages = { "AcerAgentService.exe" };
 
-        internal static bool IsTrustedAgentProcess(uint pid, string service = "AASSvc")
+        private static bool TryGetParentProcessId(uint pid, out uint parentPid)
         {
-            if (service is not ("AASSvc" or "PSSvc") || pid == 0 || ReadServiceEvidence(service) is not { Running: true, Trusted: true }) return false;
+            parentPid = 0;
             try
             {
-                uint servicePid = 0; string servicePath = "";
-                using (var query = new ManagementObjectSearcher($"SELECT ProcessId, PathName FROM Win32_Service WHERE Name='{service}'"))
-                using (var rows = query.Get())
-                    foreach (ManagementObject row in rows)
-                        using (row) { servicePid = Convert.ToUInt32(row["ProcessId"]); servicePath = row["PathName"]?.ToString() ?? ""; }
-                if (servicePid == 0) return false;
-                if (servicePid == pid) return true;
-                if (service != "AASSvc") return false;
-
-                // Accept only the service's own signed worker child, located beside the service binary.
-                string expanded = Environment.ExpandEnvironmentVariables(servicePath).Trim();
-                string servicePathExe = ParseExePath(expanded);
-                string? serviceDir = Path.GetDirectoryName(servicePathExe);
-                if (string.IsNullOrEmpty(serviceDir)) return false;
-                using var child = new ManagementObjectSearcher($"SELECT Name, ParentProcessId, ExecutablePath FROM Win32_Process WHERE ProcessId={pid}");
-                using var childRows = child.Get();
-                foreach (ManagementObject row in childRows)
-                    using (row)
+                IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (h == IntPtr.Zero) return false;
+                try
+                {
+                    var pbi = new PROCESS_BASIC_INFORMATION();
+                    if (NtQueryInformationProcess(h, 0, ref pbi, Marshal.SizeOf<PROCESS_BASIC_INFORMATION>(), out _) == 0)
                     {
-                        if (Convert.ToUInt32(row["ParentProcessId"]) != servicePid) return false;
-                        string name = row["Name"]?.ToString() ?? "";
-                        if (!AgentWorkerImages.Contains(name, StringComparer.OrdinalIgnoreCase)) return false;
-                        string image = row["ExecutablePath"]?.ToString() ?? "";
-                        if (string.IsNullOrEmpty(image))
-                        {
-                            image = TryGetProcessImage(pid) ?? Path.Combine(serviceDir, name);
-                        }
-                        if (!string.Equals(Path.GetDirectoryName(image), serviceDir, StringComparison.OrdinalIgnoreCase)) return false;
-                        return IsAcerSignedBinary(image);
+                        parentPid = (uint)pbi.InheritedFromUniqueProcessId.ToUInt64();
+                        return true;
                     }
+                }
+                finally { CloseHandle(h); }
             }
             catch { }
             return false;
+        }
+
+        internal static bool IsTrustedAgentProcess(uint pid, string service = "AASSvc")
+        {
+            bool isAas = string.Equals(service, "AASSvc", StringComparison.OrdinalIgnoreCase);
+            bool isPs = string.Equals(service, "PSSvc", StringComparison.OrdinalIgnoreCase);
+            if ((!isAas && !isPs) || pid == 0) return false;
+            var evidence = ReadServiceEvidence(service);
+            if (evidence is not { Running: true, Trusted: true }) return false;
+
+            uint servicePid = evidence.ProcessId;
+            if (servicePid == 0) return false;
+            if (servicePid == pid) return true;
+            if (!isAas) return false;
+
+            try
+            {
+                using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + service);
+                string servicePath = Environment.ExpandEnvironmentVariables(key?.GetValue("ImagePath") as string ?? "").Trim();
+                string servicePathExe = ParseExePath(servicePath);
+                string? serviceDir = Path.GetDirectoryName(servicePathExe);
+                if (string.IsNullOrEmpty(serviceDir)) return false;
+
+                // Accept only the service's own signed worker child, located beside the service binary.
+                if (!TryGetParentProcessId(pid, out uint parentPid) || parentPid != servicePid) return false;
+                string? image = TryGetProcessImage(pid);
+                if (string.IsNullOrEmpty(image)) return false; // Fail closed if actual image cannot be retrieved.
+                string fileName = Path.GetFileName(image);
+                if (!AgentWorkerImages.Contains(fileName, StringComparer.OrdinalIgnoreCase)) return false;
+                if (!string.Equals(Path.GetDirectoryName(image), serviceDir, StringComparison.OrdinalIgnoreCase)) return false;
+                return IsAcerSignedBinary(image);
+            }
+            catch { return false; }
         }
         public static readonly string[] NitroEssentialServices =
         {
@@ -379,6 +572,81 @@ namespace PredatorControlApp
             }
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct CATALOG_INFO
+        {
+            public uint cbStruct;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string wszCatalogFile;
+        }
+
+        [DllImport("wintrust.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptCATAdminAcquireContext2(out IntPtr phCatAdmin, IntPtr pgSubsystem, string? pwszHashAlgorithm, IntPtr pStrongHashPolicy, uint dwFlags);
+
+        [DllImport("wintrust.dll", SetLastError = true)]
+        private static extern bool CryptCATAdminReleaseContext(IntPtr hCatAdmin, uint dwFlags);
+
+        [DllImport("wintrust.dll", SetLastError = true)]
+        private static extern bool CryptCATAdminCalcHashFromFileHandle2(IntPtr hCatAdmin, IntPtr hFile, ref int pcbHash, byte[]? pbHash, uint dwFlags);
+
+        [DllImport("wintrust.dll", SetLastError = true)]
+        private static extern IntPtr CryptCATAdminEnumCatalogFromHash(IntPtr hCatAdmin, byte[] pbHash, int cbHash, uint dwFlags, ref IntPtr phPrevCatInfo);
+
+        [DllImport("wintrust.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptCATCatalogInfoFromContext(IntPtr hCatInfo, ref CATALOG_INFO psCatInfo, uint dwFlags);
+
+        [DllImport("wintrust.dll", SetLastError = true)]
+        private static extern bool CryptCATAdminReleaseCatalogContext(IntPtr hCatAdmin, IntPtr hCatInfo, uint dwFlags);
+
+        private static bool TryVerifyCatalogSignedBinary(string path, out string? publisher)
+        {
+            publisher = null;
+            try
+            {
+                if (!CryptCATAdminAcquireContext2(out IntPtr hCatAdmin, IntPtr.Zero, "SHA256", IntPtr.Zero, 0))
+                    return false;
+                try
+                {
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    int hashSize = 0;
+                    CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, fs.SafeFileHandle.DangerousGetHandle(), ref hashSize, null, 0);
+                    if (hashSize <= 0 || hashSize > 128) return false;
+                    byte[] hash = new byte[hashSize];
+                    if (!CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, fs.SafeFileHandle.DangerousGetHandle(), ref hashSize, hash, 0))
+                        return false;
+
+                    IntPtr prev = IntPtr.Zero;
+                    IntPtr catInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hash, hashSize, 0, ref prev);
+                    while (catInfo != IntPtr.Zero)
+                    {
+                        var info = new CATALOG_INFO { cbStruct = (uint)Marshal.SizeOf<CATALOG_INFO>(), wszCatalogFile = "" };
+                        bool gotInfo = CryptCATCatalogInfoFromContext(catInfo, ref info, 0);
+                        IntPtr current = catInfo;
+                        catInfo = CryptCATAdminEnumCatalogFromHash(hCatAdmin, hash, hashSize, 0, ref current);
+                        if (!gotInfo || string.IsNullOrEmpty(info.wszCatalogFile)) continue;
+                        if (VerifyWinTrust(info.wszCatalogFile) == 0)
+                        {
+#pragma warning disable SYSLIB0057
+                            using var rawCert = X509Certificate.CreateFromSignedFile(info.wszCatalogFile);
+#pragma warning restore SYSLIB0057
+                            using var cert = new X509Certificate2(rawCert);
+                            string name = cert.GetNameInfo(X509NameType.SimpleName, false);
+                            if (name.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
+                                name.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase))
+                            {
+                                publisher = name;
+                                if (catInfo != IntPtr.Zero) CryptCATAdminReleaseCatalogContext(hCatAdmin, catInfo, 0);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                finally { CryptCATAdminReleaseContext(hCatAdmin, 0); }
+            }
+            catch { }
+            return false;
+        }
+
         /// <summary>
         /// Verifies that a discovered driver or service file is Authenticode-signed, trusted by Windows,
         /// and published by Acer Incorporated or Microsoft Windows Hardware Compatibility Publisher (WHQL).
@@ -416,23 +684,27 @@ namespace PredatorControlApp
                     int trustResult = VerifyWinTrust(fullPath);
                     if (trustResult != 0)
                     {
+                        if (TryVerifyCatalogSignedBinary(fullPath, out _))
+                            return true;
                         failureReason = $"WinVerifyTrust failed (0x{trustResult:X8}) on {Path.GetFileName(fullPath)}";
                         return false;
                     }
 
-                    // 2. Extract signing certificate and verify publisher is Acer
+                    // 2. Extract signing certificate and verify publisher is Acer or WHQL
 #pragma warning disable SYSLIB0057
                     using var rawCert = X509Certificate.CreateFromSignedFile(fullPath);
 #pragma warning restore SYSLIB0057
                     using var cert = new X509Certificate2(rawCert);
 
                     string subject = cert.Subject;
-                    bool isAcer = cert.GetNameInfo(X509NameType.SimpleName, false)
-                        .Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase);
+                    string simpleName = cert.GetNameInfo(X509NameType.SimpleName, false);
+                    bool isTrustedPublisher =
+                        simpleName.Equals("Acer Incorporated", StringComparison.OrdinalIgnoreCase) ||
+                        simpleName.Equals("Microsoft Windows Hardware Compatibility Publisher", StringComparison.OrdinalIgnoreCase);
 
-                    if (!isAcer)
+                    if (!isTrustedPublisher)
                     {
-                        failureReason = $"Unexpected publisher '{subject}' (expected Acer Incorporated) on {Path.GetFileName(fullPath)}";
+                        failureReason = $"Unexpected publisher '{subject}' (expected Acer Incorporated or WHQL) on {Path.GetFileName(fullPath)}";
                         return false;
                     }
 
@@ -494,15 +766,16 @@ namespace PredatorControlApp
                         return false;
                     }
 
-                    // 3. EVERY EXE in the driver package directory must be verified as Acer-signed
+                    // 3. Verify service EXEs in the driver package directory (allow Microsoft-signed redistributables).
                     var dirExes = Directory.GetFiles(dir, "*.exe", SearchOption.AllDirectories);
                     foreach (var dirExe in dirExes)
                     {
-                        if (!VerifyFileAuthenticity(dirExe, out string exeFail))
-                        {
-                            failureReason = $"Driver package executable rejected ({Path.GetFileName(dirExe)}): {exeFail}";
-                            return false;
-                        }
+                        if (VerifyFileAuthenticity(dirExe, out string exeFail))
+                            continue;
+                        if (IsMicrosoftSignedBinary(dirExe) && !IsAcerServiceExeName(Path.GetFileName(dirExe)))
+                            continue;
+                        failureReason = $"Driver package executable rejected ({Path.GetFileName(dirExe)}): {exeFail}";
+                        return false;
                     }
 
                     return true;
@@ -627,6 +900,26 @@ namespace PredatorControlApp
             }
         }
 
+        private static bool IsAcerServiceExeName(string fileName) =>
+            fileName.StartsWith("Acer", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("Predator", StringComparison.OrdinalIgnoreCase) ||
+            fileName.StartsWith("Nitro", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsMicrosoftSignedBinary(string fullPath)
+        {
+            try
+            {
+                if (VerifyWinTrust(fullPath) != 0) return false;
+#pragma warning disable SYSLIB0057
+                using var rawCert = X509Certificate.CreateFromSignedFile(fullPath);
+#pragma warning restore SYSLIB0057
+                using var cert = new X509Certificate2(rawCert);
+                return cert.GetNameInfo(X509NameType.SimpleName, false)
+                    .Equals("Microsoft Corporation", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
         /// <summary>
         /// Configures a Windows Service to start automatically and launches it if stopped.
         /// </summary>
@@ -636,29 +929,47 @@ namespace PredatorControlApp
             // Never enable or start a service whose registered binary is unprotected or not Acer-signed.
             if (!CanManageService(serviceName)) return;
 
-            // 1. Configure startup to Automatic (both via sc.exe and direct registry)
-            RunProcess("sc.exe", $"config \"{serviceName}\" start= auto", 2000);
+            // 1. Configure startup to Automatic only if not already Automatic (Start == 2)
+            bool alreadyAuto = false;
             try
             {
-                using var reg = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}", true);
-                reg?.SetValue("Start", 2, RegistryValueKind.DWord);
+                using var regRead = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}");
+                if (regRead?.GetValue("Start") is int startVal && startVal == 2) alreadyAuto = true;
             }
             catch { }
 
+            if (!alreadyAuto)
+            {
+                RunProcess("sc.exe", $"config \"{serviceName}\" start= auto", 2000);
+                try
+                {
+                    using var reg = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}", true);
+                    reg?.SetValue("Start", 2, RegistryValueKind.DWord);
+                }
+                catch { }
+            }
+
             // 2. Start service if not already running
+            bool isRunning = false;
             try
             {
                 using var sc = new ServiceController(serviceName);
-                if (sc.Status != ServiceControllerStatus.Running && sc.Status != ServiceControllerStatus.StartPending)
+                if (sc.Status == ServiceControllerStatus.Running)
                 {
-                    sc.Start();
+                    isRunning = true;
+                }
+                else
+                {
+                    if (sc.Status != ServiceControllerStatus.StartPending)
+                        sc.Start();
                     sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(2));
+                    isRunning = sc.Status == ServiceControllerStatus.Running;
                 }
             }
             catch { }
 
-            // Fallback net.exe start
-            RunProcess("net.exe", $"start \"{serviceName}\"", 3000);
+            if (!isRunning)
+                RunProcess("net.exe", $"start \"{serviceName}\"", 3000);
         }
 
         /// <summary>
@@ -979,16 +1290,21 @@ namespace PredatorControlApp
             return sb.ToString().TrimEnd();
         }
 
+        private static bool IsSafeServiceName(string serviceName) =>
+            !string.IsNullOrWhiteSpace(serviceName) &&
+            !serviceName.Any(c => c == '"' || char.IsControl(c)) &&
+            CanManageService(serviceName);
+
         public static bool SetServiceStartup(string serviceName, string startMode)
         {
-            if (string.IsNullOrWhiteSpace(serviceName) || startMode is not ("auto" or "demand" or "disabled"))
+            if (!IsSafeServiceName(serviceName) || startMode is not ("auto" or "demand" or "disabled"))
                 return false;
             return RunProcess("sc.exe", $"config \"{serviceName}\" start= {startMode}", 5000) == 0;
         }
 
         public static bool StopServiceSafe(string serviceName, int timeoutMs = 8000)
         {
-            if (string.IsNullOrWhiteSpace(serviceName)) return false;
+            if (!IsSafeServiceName(serviceName)) return false;
             try
             {
                 using var sc = new ServiceController(serviceName);
@@ -996,6 +1312,10 @@ namespace PredatorControlApp
                 sc.Stop();
                 sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromMilliseconds(timeoutMs));
                 return sc.Status == ServiceControllerStatus.Stopped;
+            }
+            catch (System.ServiceProcess.TimeoutException)
+            {
+                return false;
             }
             catch
             {
@@ -1005,7 +1325,7 @@ namespace PredatorControlApp
 
         public static bool StartServiceSafe(string serviceName, int timeoutMs = 8000)
         {
-            if (string.IsNullOrWhiteSpace(serviceName)) return false;
+            if (!IsSafeServiceName(serviceName)) return false;
             try
             {
                 using var sc = new ServiceController(serviceName);
@@ -1013,6 +1333,10 @@ namespace PredatorControlApp
                 sc.Start();
                 sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromMilliseconds(timeoutMs));
                 return sc.Status == ServiceControllerStatus.Running;
+            }
+            catch (System.ServiceProcess.TimeoutException)
+            {
+                return false;
             }
             catch
             {
@@ -1033,7 +1357,11 @@ namespace PredatorControlApp
                 });
                 if (p != null)
                 {
-                    p.WaitForExit(timeoutMs);
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(entireProcessTree: true); } catch { }
+                        return -1;
+                    }
                     return p.ExitCode;
                 }
             }

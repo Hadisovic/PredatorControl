@@ -61,35 +61,39 @@ namespace PredatorControlApp
             try
             {
                 int design = 0, full = 0, cycles = 0;
+                var wmiOpts = new System.Management.EnumerationOptions { Timeout = TimeSpan.FromSeconds(2) };
 
-                using (var s = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT DesignedCapacity FROM BatteryStaticData"))
+                using (var s = new System.Management.ManagementObjectSearcher(new System.Management.ManagementScope(@"root\WMI"), new System.Management.ObjectQuery("SELECT DesignedCapacity FROM BatteryStaticData"), wmiOpts))
                 using (var res = s.Get())
                 {
                     foreach (System.Management.ManagementObject mo in res)
-                    {
-                        if (mo["DesignedCapacity"] is uint d && d > 0) { design = (int)d; break; }
-                        if (mo["DesignedCapacity"] is int di && di > 0) { design = di; break; }
-                    }
+                        using (mo)
+                        {
+                            if (mo["DesignedCapacity"] is uint d && d > 0) { design = (int)d; break; }
+                            if (mo["DesignedCapacity"] is int di && di > 0) { design = di; break; }
+                        }
                 }
 
-                using (var s = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+                using (var s = new System.Management.ManagementObjectSearcher(new System.Management.ManagementScope(@"root\WMI"), new System.Management.ObjectQuery("SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"), wmiOpts))
                 using (var res = s.Get())
                 {
                     foreach (System.Management.ManagementObject mo in res)
-                    {
-                        if (mo["FullChargedCapacity"] is uint f && f > 0) { full = (int)f; break; }
-                        if (mo["FullChargedCapacity"] is int fi && fi > 0) { full = fi; break; }
-                    }
+                        using (mo)
+                        {
+                            if (mo["FullChargedCapacity"] is uint f && f > 0) { full = (int)f; break; }
+                            if (mo["FullChargedCapacity"] is int fi && fi > 0) { full = fi; break; }
+                        }
                 }
 
-                using (var s = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT CycleCount FROM BatteryCycleCount"))
+                using (var s = new System.Management.ManagementObjectSearcher(new System.Management.ManagementScope(@"root\WMI"), new System.Management.ObjectQuery("SELECT CycleCount FROM BatteryCycleCount"), wmiOpts))
                 using (var res = s.Get())
                 {
                     foreach (System.Management.ManagementObject mo in res)
-                    {
-                        if (mo["CycleCount"] is uint c) { cycles = (int)c; break; }
-                        if (mo["CycleCount"] is int ci) { cycles = ci; break; }
-                    }
+                        using (mo)
+                        {
+                            if (mo["CycleCount"] is uint c && c < int.MaxValue) { cycles = (int)c; break; }
+                            if (mo["CycleCount"] is int ci && ci >= 0) { cycles = ci; break; }
+                        }
                 }
 
                 if (design > 0 && full > 0)
@@ -132,9 +136,9 @@ namespace PredatorControlApp
                     });
                     doc.Load(xml);
 
-                    var designNode = doc.SelectSingleNode("//DesignCapacity");
-                    var fullNode = doc.SelectSingleNode("//FullChargeCapacity");
-                    var cycleNode = doc.SelectSingleNode("//CycleCount");
+                    var designNode = doc.SelectSingleNode("//*[local-name()='DesignCapacity']");
+                    var fullNode = doc.SelectSingleNode("//*[local-name()='FullChargeCapacity']");
+                    var cycleNode = doc.SelectSingleNode("//*[local-name()='CycleCount']");
 
                     if (int.TryParse(designNode?.InnerText, out int design) && design > 0 &&
                         int.TryParse(fullNode?.InnerText, out int full) && full > 0)
@@ -164,11 +168,20 @@ namespace PredatorControlApp
 
         private static string ReportDirectory()
         {
-            SecureLaunch.CreateAdminOnlyDirectory(SecureLaunch.ProtectedDataDir);
-            string root = SecureLaunch.CreateAdminOnlyDirectory(Path.Combine(SecureLaunch.ProtectedDataDir, "reports"));
-            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-            var sid = identity.User ?? throw new UnauthorizedAccessException("No report owner is available.");
-            return SecureLaunch.CreateAdminOnlyDirectory(Path.Combine(root, sid.Value), reader: sid);
+            try
+            {
+                SecureLaunch.CreateAdminOnlyDirectory(SecureLaunch.ProtectedDataDir);
+                string root = SecureLaunch.CreateAdminOnlyDirectory(Path.Combine(SecureLaunch.ProtectedDataDir, "reports"));
+                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+                var sid = identity.User ?? throw new UnauthorizedAccessException("No report owner is available.");
+                return SecureLaunch.CreateAdminOnlyDirectory(Path.Combine(root, sid.Value), reader: sid);
+            }
+            catch
+            {
+                string userDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PredatorControl", "reports");
+                Directory.CreateDirectory(userDir);
+                return userDir;
+            }
         }
 
         public static void OpenBatteryReport()
@@ -178,7 +191,7 @@ namespace PredatorControlApp
                 try
                 {
                     string reports = ReportDirectory();
-                    string reportPath = Path.Combine(reports, $"battery-{Guid.NewGuid():N}.html");
+                    string reportPath = Path.Combine(reports, "battery-report.html");
                     using (var p = Process.Start(new ProcessStartInfo
                     {
                         FileName = SecureLaunch.System32("powercfg.exe"),
@@ -194,7 +207,7 @@ namespace PredatorControlApp
 
                     if (File.Exists(reportPath))
                     {
-                        Process.Start(new ProcessStartInfo(reportPath) { UseShellExecute = true });
+                        using var openProc = Process.Start(new ProcessStartInfo(reportPath) { UseShellExecute = true });
                     }
                 }
                 catch { }

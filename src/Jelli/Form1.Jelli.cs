@@ -16,6 +16,8 @@ public partial class Form1 : IJelliBackend
     private long _lastSlowJelliPollTick;
     private int _slowJelliPollInFlight;
     private int _jelliStartGeneration;
+    private bool _jelliGameSyncHooked;
+    private bool _jelliBrowseOpen;
 
     private void EnsureSlowJelliStateAsync(HardwareCapabilities capabilities, bool forceRefresh = false)
     {
@@ -57,6 +59,7 @@ public partial class Form1 : IJelliBackend
     private async Task StartJelliAsync()
     {
         if (Environment.GetCommandLineArgs().Contains("--legacy-ui")) return;
+        EnsureJelliGameSyncHooked();
         int gen = Interlocked.Increment(ref _jelliStartGeneration);
         JelliHostForm? host = null;
         try
@@ -414,6 +417,7 @@ public partial class Form1 : IJelliBackend
             _jelliMenuActions[id] = item;
             return new JelliMenu(id, item.Text?.Trim() ?? "", item.Enabled, item.Checked, Menu(item.DropDownItems, id + "."));
         }).ToArray();
+        var (cpuMin, cpuMax, gpuMin, gpuMax) = GetJelliFanBounds(capabilities);
         return new {
             telemetry = _jelliTelemetry,
             powerMode = _lblPowerStatus?.Text ?? "",
@@ -489,6 +493,19 @@ public partial class Form1 : IJelliBackend
             throttleReasons = _cachedThrottleReasons,
             doubleClickMs = SystemInformation.DoubleClickTime,
             gameSyncStatus = _lblGameSyncStatus?.Text ?? "",
+            gameSync = new {
+                enabled = _gameSync?.IsEnabled ?? false,
+                activeExe = _gameSync?.ActiveGameExe,
+                profiles = _gameSync?.Profiles ?? Array.Empty<GameProfile>(),
+                rgbProfiles = RgbProfileManager.LoadProfiles().Select(p => p.Name).ToArray(),
+                maxRefreshHz = _maxHz,
+                cpuMin,
+                cpuMax,
+                gpuMin,
+                gpuMax,
+                fanMin = Math.Min(cpuMin, gpuMin),
+                fanMax = Math.Max(cpuMax, gpuMax),
+            },
             batteryNotice = GetBatteryNotice(),
         };
     }
@@ -552,6 +569,7 @@ public partial class Form1 : IJelliBackend
             else
             {
                 Interlocked.Increment(ref _jelliStartGeneration);
+                UnhookJelliGameSync();
                 try { _jelli?.Dispose(); } catch { }
                 _jelli = null;
                 _ = Task.Run(TerminateWebView2Processes);
@@ -580,6 +598,7 @@ public partial class Form1 : IJelliBackend
             // Session-only fallback: do not overwrite persisted JelliEnabled = 0 in registry.
             Interlocked.Increment(ref _jelliStartGeneration);
             _jelliFallback = true;
+            UnhookJelliGameSync();
 
             if (_switchJelliEnabled != null && _switchJelliEnabled.Checked)
                 _switchJelliEnabled.Checked = false;
@@ -656,6 +675,10 @@ public partial class Form1 : IJelliBackend
         if (id.StartsWith("lightbar.", StringComparison.Ordinal))
         {
             return await HandleJelliLightbarActionAsync(id, data);
+        }
+        if (id.StartsWith("games.", StringComparison.Ordinal))
+        {
+            return await HandleJelliGameSyncActionAsync(id, data);
         }
         int usbCutoff = SelectedUsbChargingCutoff();
         var toggleCommand = id switch
@@ -891,6 +914,189 @@ public partial class Form1 : IJelliBackend
             finally { _restoringLighting = restoring; }
         }
         return res;
+    }
+
+    private (int CpuMin, int CpuMax, int GpuMin, int GpuMax) GetJelliFanBounds(HardwareCapabilities capabilities)
+    {
+        bool reviewedService = capabilities.Results.GetValueOrDefault(HardwareFeature.FanManual)?.Backend == VerifiedAcerProtocol.FanBackend;
+        if (reviewedService && VerifiedAcerProtocol.TryGetCpuGpuFans(capabilities.FanChannels, out var cpu, out var gpu) &&
+            VerifiedAcerProtocol.TryGetCustomSliderRange(cpu, out int cpuMin, out int cpuMax) &&
+            VerifiedAcerProtocol.TryGetCustomSliderRange(gpu, out int gpuMin, out int gpuMax))
+        {
+            return (cpuMin, cpuMax, gpuMin, gpuMax);
+        }
+        return (_cpuFanSlider?.Minimum ?? 10, _cpuFanSlider?.Maximum ?? 100, _gpuFanSlider?.Minimum ?? 10, _gpuFanSlider?.Maximum ?? 100);
+    }
+
+    private void EnsureJelliGameSyncHooked()
+    {
+        if (_jelliGameSyncHooked || _gameSync == null) return;
+        _jelliGameSyncHooked = true;
+        _gameSync.ProfilesChanged += OnJelliGameSyncChanged;
+        _gameSync.EnabledChanged += OnJelliGameSyncEnabledChanged;
+    }
+
+    private void UnhookJelliGameSync()
+    {
+        if (!_jelliGameSyncHooked || _gameSync == null) return;
+        _jelliGameSyncHooked = false;
+        _gameSync.ProfilesChanged -= OnJelliGameSyncChanged;
+        _gameSync.EnabledChanged -= OnJelliGameSyncEnabledChanged;
+    }
+
+    private void OnJelliGameSyncEnabledChanged(bool _) => OnJelliGameSyncChanged();
+
+    private void OnJelliGameSyncChanged()
+    {
+        if (IsDisposed || _isClosing || _jelli == null) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => { if (!IsDisposed && !_isClosing) _jelli?.PublishState(); })); }
+            catch { }
+            return;
+        }
+        _jelli.PublishState();
+    }
+
+    private async Task<object?> HandleJelliGameSyncActionAsync(string id, JsonElement data)
+    {
+        switch (id)
+        {
+            case "games.enabled":
+            {
+                bool wanted = data.GetBoolean();
+                void ApplyEnabled()
+                {
+                    if (_switchGameSync != null)
+                    {
+                        if (_switchGameSync.Checked != wanted)
+                            _switchGameSync.Checked = wanted;
+                        else
+                        {
+                            _gameSync.IsEnabled = wanted;
+                            if (_lblGameSyncStatus != null)
+                                _lblGameSyncStatus.Text = wanted
+                                    ? (_gameSync.ActiveGameExe != null ? $"Active \u2014 {_gameSync.ActiveGameExe}" : "Active \u2014 Monitoring")
+                                    : "Disabled";
+                        }
+                    }
+                    else
+                    {
+                        _gameSync.IsEnabled = wanted;
+                    }
+                }
+                if (InvokeRequired) Invoke(new Action(ApplyEnabled));
+                else ApplyEnabled();
+                _jelli?.PublishState();
+                return new HardwareOperationResult("confirmed", wanted ? "Game Sync enabled." : "Game Sync disabled.");
+            }
+            case "games.configure":
+            {
+                if (_btnConfigureGames == null || !_btnConfigureGames.Enabled)
+                    throw new InvalidOperationException("Game Sync configuration is unavailable.");
+                BeginInvoke(new Action(() =>
+                {
+                    if (!IsDisposed && !_isClosing)
+                        _btnConfigureGames.InvokeAction();
+                }));
+                return null;
+            }
+            case "games.processes":
+                return await Task.Run(() => GameSyncController.ListRunningApps());
+            case "games.browse":
+            {
+                if (_jelliBrowseOpen) return null;
+                _jelliBrowseOpen = true;
+                BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        using var ofd = new OpenFileDialog
+                        {
+                            Filter = "Executable Files (*.exe)|*.exe",
+                            Title = "Select Game Executable",
+                            CheckFileExists = true,
+                        };
+                        IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
+                        if (ofd.ShowDialog(owner) == DialogResult.OK)
+                        {
+                            string exe = Path.GetFileName(ofd.FileName);
+                            string display = Path.GetFileNameWithoutExtension(ofd.FileName);
+                            if (!string.IsNullOrWhiteSpace(exe) && !string.IsNullOrWhiteSpace(display))
+                            {
+                                bool exists = _gameSync.Profiles.Any(p =>
+                                    string.Equals(p.ExecutableName, exe, StringComparison.OrdinalIgnoreCase));
+                                if (!exists)
+                                {
+                                    _gameSync.AddProfile(new GameProfile
+                                    {
+                                        ExecutableName = exe,
+                                        DisplayName = display,
+                                        PowerMode = GameProfile.DontChangeMode,
+                                        FanMode = GameProfile.DontChangeMode,
+                                    });
+                                }
+                                _jelli?.PublishState();
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!IsDisposed) Program.Report(ex, false);
+                    }
+                    finally
+                    {
+                        _jelliBrowseOpen = false;
+                    }
+                }));
+                return null;
+            }
+            case "games.save":
+            {
+                var profile = data.Deserialize<GameProfile>(JelliSettings.Json)
+                    ?? throw new ArgumentException("Invalid game profile payload.");
+                profile.ExecutableName = profile.ExecutableName?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(profile.ExecutableName) ||
+                    !profile.ExecutableName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(profile.ExecutableName)) ||
+                    profile.ExecutableName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                {
+                    throw new ArgumentException("Choose a valid game executable.");
+                }
+                profile.DisplayName = string.IsNullOrWhiteSpace(profile.DisplayName)
+                    ? Path.GetFileNameWithoutExtension(profile.ExecutableName)
+                    : profile.DisplayName.Trim();
+                profile.RgbProfileName = profile.RgbProfileName?.Trim() ?? "";
+
+                var (cpuMin, cpuMax, gpuMin, gpuMax) = GetJelliFanBounds(_wmi.Capabilities);
+                if (profile.CpuFanSpeed >= 0) profile.CpuFanSpeed = Math.Clamp(profile.CpuFanSpeed, cpuMin, cpuMax);
+                if (profile.GpuFanSpeed >= 0) profile.GpuFanSpeed = Math.Clamp(profile.GpuFanSpeed, gpuMin, gpuMax);
+                if (profile.RgbBrightness >= 0) profile.RgbBrightness = Math.Clamp(profile.RgbBrightness, 0, 100);
+                if (profile.RgbSpeed >= 0) profile.RgbSpeed = Math.Clamp(profile.RgbSpeed, 1, 100);
+                if (profile.RgbR >= 0) profile.RgbR = Math.Clamp(profile.RgbR, 0, 255);
+                if (profile.RgbG >= 0) profile.RgbG = Math.Clamp(profile.RgbG, 0, 255);
+                if (profile.RgbB >= 0) profile.RgbB = Math.Clamp(profile.RgbB, 0, 255);
+
+                _gameSync.UpdateProfile(profile);
+                _jelli?.PublishState();
+                return new HardwareOperationResult("confirmed", $"Saved {profile.DisplayName}.");
+            }
+            case "games.remove":
+            {
+                string exeName = data.ValueKind == JsonValueKind.String
+                    ? (data.GetString()?.Trim() ?? "")
+                    : (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("exeName", out var prop)
+                        ? prop.GetString()?.Trim() ?? ""
+                        : "");
+                if (string.IsNullOrWhiteSpace(exeName))
+                    throw new ArgumentException("Missing executable name.");
+                _gameSync.RemoveProfile(exeName);
+                _jelli?.PublishState();
+                return new HardwareOperationResult("confirmed", $"Removed {exeName}.");
+            }
+            default:
+                throw new ArgumentException("Unknown or unavailable control.");
+        }
     }
 
     private static void TerminateWebView2Processes()

@@ -46,7 +46,8 @@ try {
 finally {
     if (!(Get-ChildItem -LiteralPath $installerOutput -Force)) { Remove-Item -LiteralPath $installerOutput }
 }
-Get-ChildItem $Output -Filter '*.exe' | Where-Object { $_.Name -notlike '*.old.exe' } | Sort-Object Name | ForEach-Object {
-    '{0}  {1}' -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(), $_.Name
+@($portableDest, $setupDest) | ForEach-Object {
+    $item = Get-Item -LiteralPath $_
+    '{0}  {1}' -f (Get-FileHash $item.FullName).Hash.ToLowerInvariant(), $item.Name
 } | Set-Content (Join-Path $Output 'checksums.txt') -Encoding ascii
 Remove-Item (Join-Path $Output '*.old.exe') -Force -ErrorAction SilentlyContinue

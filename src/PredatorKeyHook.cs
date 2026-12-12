@@ -74,13 +74,17 @@ namespace PredatorControlApp
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string? lpModuleName);
 
+        private static int _activeHookCount;
+        internal static bool IsLowLevelHookActive => Volatile.Read(ref _activeHookCount) > 0;
+
         private IntPtr _hookId = IntPtr.Zero;
         private readonly LowLevelKeyboardProc _proc;
         private ManagementEventWatcher? _wmiWatcherApg;
         private ManagementEventWatcher? _wmiWatcherAcer;
         private long _lastPredatorTriggerTick = 0;
         private long _lastModeTriggerTick = 0;
-        private bool _disposed;
+        private int _disposed;
+        private int _suppressedWinMask;
         private readonly AcerChassisFamily _chassisFamily;
 
         public event Action? PredatorKeyPressed;
@@ -93,7 +97,7 @@ namespace PredatorControlApp
             InstallHook();
             if (_chassisFamily is AcerChassisFamily.Predator or AcerChassisFamily.Nitro)
             {
-                StartWmiWatchers();
+                _ = Task.Run(() => StartWmiWatchers());
                 // Persistent AppKey registration belongs to the explicit startup-toggle action.
             }
         }
@@ -112,6 +116,11 @@ namespace PredatorControlApp
                 {
                     _hookId = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
                 }
+
+                if (_hookId != IntPtr.Zero)
+                {
+                    Interlocked.Increment(ref _activeHookCount);
+                }
             }
             catch (Exception ex)
             {
@@ -121,16 +130,20 @@ namespace PredatorControlApp
 
         private void StartWmiWatchers()
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
+
             // 1. APGeEvent Watcher: Used by AcerHardwareService.exe for Turbo/Mode key notifications
+            ManagementEventWatcher? apg = null;
             try
             {
                 var scope = new ManagementScope(@"root\wmi");
                 scope.Connect();
 
                 var queryApg = new EventQuery("SELECT * FROM APGeEvent");
-                _wmiWatcherApg = new ManagementEventWatcher(scope, queryApg);
-                _wmiWatcherApg.EventArrived += (s, e) =>
+                apg = new ManagementEventWatcher(scope, queryApg);
+                apg.EventArrived += (s, e) =>
                 {
+                    if (Volatile.Read(ref _disposed) != 0) return;
                     try
                     {
                         var detail = e.NewEvent.Properties["EventDetail"]?.Value as byte[];
@@ -147,20 +160,38 @@ namespace PredatorControlApp
                     }
                     catch { }
                 };
-                _wmiWatcherApg.Start();
+                apg.Start();
+                _wmiWatcherApg = apg;
+                apg = null;
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    var leaked = Interlocked.Exchange(ref _wmiWatcherApg, null);
+                    if (leaked != null)
+                    {
+                        try { leaked.Stop(); } catch { }
+                        leaked.Dispose();
+                    }
+                }
             }
-            catch { }
+            catch
+            {
+                try { apg?.Dispose(); } catch { }
+            }
+
+            if (Volatile.Read(ref _disposed) != 0) return;
 
             // 2. AcerGenericEvent Watcher
+            ManagementEventWatcher? acer = null;
             try
             {
                 var scope = new ManagementScope(@"root\wmi");
                 scope.Connect();
 
                 var queryAcer = new EventQuery("SELECT * FROM AcerGenericEvent");
-                _wmiWatcherAcer = new ManagementEventWatcher(scope, queryAcer);
-                _wmiWatcherAcer.EventArrived += (s, e) =>
+                acer = new ManagementEventWatcher(scope, queryAcer);
+                acer.EventArrived += (s, e) =>
                 {
+                    if (Volatile.Read(ref _disposed) != 0) return;
                     try
                     {
                         var detail = e.NewEvent.Properties["EventDetail"]?.Value as byte[];
@@ -176,19 +207,36 @@ namespace PredatorControlApp
                     }
                     catch { }
                 };
-                _wmiWatcherAcer.Start();
+                acer.Start();
+                _wmiWatcherAcer = acer;
+                acer = null;
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    var leaked = Interlocked.Exchange(ref _wmiWatcherAcer, null);
+                    if (leaked != null)
+                    {
+                        try { leaked.Stop(); } catch { }
+                        leaked.Dispose();
+                    }
+                }
             }
-            catch { }
+            catch
+            {
+                try { acer?.Dispose(); } catch { }
+            }
         }
 
         public void TriggerPredatorKey()
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             long now = Environment.TickCount64;
-            if (now - Interlocked.Read(ref _lastPredatorTriggerTick) < 350) return;
-            Interlocked.Exchange(ref _lastPredatorTriggerTick, now);
+            long prev = Interlocked.Read(ref _lastPredatorTriggerTick);
+            if (now - prev < 350) return;
+            if (Interlocked.CompareExchange(ref _lastPredatorTriggerTick, now, prev) != prev) return;
 
             Task.Run(() =>
             {
+                if (Volatile.Read(ref _disposed) != 0) return;
                 try { PredatorKeyPressed?.Invoke(); } catch (Exception ex) { Program.Report(ex, false); }
             });
         }
@@ -198,12 +246,15 @@ namespace PredatorControlApp
 
         public void TriggerModeKey()
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
             long now = Environment.TickCount64;
-            if (now - Interlocked.Read(ref _lastModeTriggerTick) < 350) return;
-            Interlocked.Exchange(ref _lastModeTriggerTick, now);
+            long prev = Interlocked.Read(ref _lastModeTriggerTick);
+            if (now - prev < 350) return;
+            if (Interlocked.CompareExchange(ref _lastModeTriggerTick, now, prev) != prev) return;
 
             Task.Run(() =>
             {
+                if (Volatile.Read(ref _disposed) != 0) return;
                 try { ModeKeyPressed?.Invoke(); } catch (Exception ex) { Program.Report(ex, false); }
             });
         }
@@ -262,51 +313,71 @@ namespace PredatorControlApp
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN || wParam == (IntPtr)WM_KEYUP || wParam == (IntPtr)WM_SYSKEYUP))
+            try
             {
-                var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-
-                // Ignore injected/synthetic events (LLKHF_INJECTED = 0x10) to prevent feedback loops
-                if ((kb.flags & 0x10) != 0)
-                    return CallNextHookEx(_hookId, nCode, wParam, lParam);
-
-                // IN-GAME WINDOWS KEY &amp; MENU KEY LOCK:
-                // Suppress Left/Right Windows keys (0x5B, 0x5C) and Application/Menu key (0x5D)
-                if (IsWinKeyLocked && (kb.vkCode == 0x5B || kb.vkCode == 0x5C || kb.vkCode == 0x5D || kb.scanCode == 0x5B))
+                if (nCode >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN || wParam == (IntPtr)WM_KEYUP || wParam == (IntPtr)WM_SYSKEYUP))
                 {
-                    return (IntPtr)1; // Suppress Windows key and context menu key
-                }
+                    var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
 
-                // CRITICAL SAFETY FILTER:
-                // NEVER intercept Windows keys, modifier keys, or normal typing keys!
-                if (kb.vkCode == 0x5B || kb.vkCode == 0x5C || kb.scanCode == 0x5B || // VK_LWIN, VK_RWIN
-                    kb.vkCode == 0x10 || kb.vkCode == 0x11 || kb.vkCode == 0x12 || // Shift, Ctrl, Alt
-                    kb.vkCode == 0x14 || kb.vkCode == 0x1B || kb.vkCode == 0x09 || // Caps, Esc, Tab
-                    kb.vkCode == 0x0D || kb.vkCode == 0x20)                         // Enter, Space
-                {
-                    return CallNextHookEx(_hookId, nCode, wParam, lParam);
-                }
+                    // Ignore injected/synthetic events (LLKHF_INJECTED = 0x10) to prevent feedback loops
+                    if ((kb.flags & 0x10) != 0)
+                        return CallNextHookEx(_hookId, nCode, wParam, lParam);
 
-                // 1. Check Mode Button
-                if (IsModeKey(kb.vkCode, kb.scanCode, kb.flags, _chassisFamily))
-                {
-                    if (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN)
+                    // IN-GAME WINDOWS KEY & MENU KEY LOCK:
+                    // Suppress Left/Right Windows keys (0x5B, 0x5C) and Application/Menu key (0x5D).
+                    // Track suppressed keydowns so a matching keyup is never swallowed if lock turns on mid-press (or stuck if turned off).
+                    if (kb.vkCode is 0x5B or 0x5C or 0x5D)
                     {
-                        TriggerModeKey();
+                        int bit = 1 << (int)(kb.vkCode - 0x5B);
+                        bool isKeyUp = wParam == (IntPtr)WM_KEYUP || wParam == (IntPtr)WM_SYSKEYUP;
+                        if (isKeyUp)
+                        {
+                            if ((_suppressedWinMask & bit) != 0)
+                            {
+                                _suppressedWinMask &= ~bit;
+                                return (IntPtr)1;
+                            }
+                            return CallNextHookEx(_hookId, nCode, wParam, lParam);
+                        }
+                        if (IsWinKeyLocked)
+                        {
+                            _suppressedWinMask |= bit;
+                            return (IntPtr)1;
+                        }
                     }
-                    return (IntPtr)1; // Suppress OEM key from Windows default handler
-                }
 
-                // 2. Check Predator App Key
-                if (IsPredatorKey(kb.vkCode, kb.scanCode, kb.flags, _chassisFamily))
-                {
-                    if (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN)
+                    // CRITICAL SAFETY FILTER:
+                    // NEVER intercept Windows keys, modifier keys, or normal typing keys!
+                    if (kb.vkCode == 0x5B || kb.vkCode == 0x5C || // VK_LWIN, VK_RWIN
+                        kb.vkCode == 0x10 || kb.vkCode == 0x11 || kb.vkCode == 0x12 || // Shift, Ctrl, Alt
+                        kb.vkCode == 0x14 || kb.vkCode == 0x1B || kb.vkCode == 0x09 || // Caps, Esc, Tab
+                        kb.vkCode == 0x0D || kb.vkCode == 0x20)                         // Enter, Space
                     {
-                        TriggerPredatorKey();
+                        return CallNextHookEx(_hookId, nCode, wParam, lParam);
                     }
-                    return (IntPtr)1; // Suppress OEM key
+
+                    // 1. Check Mode Button
+                    if (IsModeKey(kb.vkCode, kb.scanCode, kb.flags, _chassisFamily))
+                    {
+                        if (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN)
+                        {
+                            TriggerModeKey();
+                        }
+                        return (IntPtr)1; // Suppress OEM key from Windows default handler
+                    }
+
+                    // 2. Check Predator App Key
+                    if (IsPredatorKey(kb.vkCode, kb.scanCode, kb.flags, _chassisFamily))
+                    {
+                        if (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN)
+                        {
+                            TriggerPredatorKey();
+                        }
+                        return (IntPtr)1; // Suppress OEM key
+                    }
                 }
             }
+            catch { }
 
             return CallNextHookEx(_hookId, nCode, wParam, lParam);
         }
@@ -315,9 +386,7 @@ namespace PredatorControlApp
         private const string AppKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\AppKey\";
 
         /// <summary>
-        /// Registers PredatorControlApp (quoted path) as the ShellExecute target for Windows AppKey 18 / 17.
-        /// The per-user key is always written; the machine-wide key only when the executable sits in an
-        /// administrator-only location, so a portable copy is never trusted system-wide.
+        /// Registers PredatorControlApp (quoted path) as the ShellExecute target for Windows AppKey 18 / 17 in HKCU.
         /// </summary>
         public static void RegisterAppKeyInRegistry(string? installedExecutable = null)
         {
@@ -325,12 +394,6 @@ namespace PredatorControlApp
             {
                 string exePath = installedExecutable ?? Environment.ProcessPath ?? Application.ExecutablePath;
                 string quoted = "\"" + exePath + "\"";
-
-                foreach (var k in new[] { "15", "16" })
-                {
-                    try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(AppKeyPath + k, false); } catch { }
-                    try { Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(AppKeyPath + k, false); } catch { }
-                }
 
                 foreach (var k in AppKeyIds)
                 {
@@ -341,65 +404,38 @@ namespace PredatorControlApp
                     }
                     catch { }
                 }
-
-                bool protectedPath = SecureLaunch.IsAdminOnly(exePath);
-                foreach (var k in AppKeyIds)
-                {
-                    try
-                    {
-                        if (protectedPath)
-                        {
-                            using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(AppKeyPath + k);
-                            key?.SetValue("ShellExecute", quoted);
-                        }
-                        else
-                        {
-                            // Never leave a user-writable path registered machine-wide.
-                            Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(AppKeyPath + k, false);
-                        }
-                    }
-                    catch { }
-                }
             }
             catch { }
         }
 
-        /// <summary>Removes the AppKey registrations created by RegisterAppKeyInRegistry.</summary>
+        /// <summary>Removes the per-user AppKey registrations created by RegisterAppKeyInRegistry.</summary>
         public static void UnregisterAppKeyInRegistry()
         {
             foreach (var k in AppKeyIds)
             {
                 try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(AppKeyPath + k, false); } catch { }
-                try { Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(AppKeyPath + k, false); } catch { }
             }
         }
         public void Dispose()
         {
-            if (!_disposed)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            IntPtr hook = Interlocked.Exchange(ref _hookId, IntPtr.Zero);
+            if (hook != IntPtr.Zero)
             {
-                _disposed = true;
+                Interlocked.Decrement(ref _activeHookCount);
+                UnhookWindowsHookEx(hook);
+            }
 
-                try
+            var apg = Interlocked.Exchange(ref _wmiWatcherApg, null);
+            var acer = Interlocked.Exchange(ref _wmiWatcherAcer, null);
+            if (apg != null || acer != null)
+            {
+                _ = Task.Run(() =>
                 {
-                    _wmiWatcherApg?.Stop();
-                    _wmiWatcherApg?.Dispose();
-                    _wmiWatcherApg = null;
-                }
-                catch { }
-
-                try
-                {
-                    _wmiWatcherAcer?.Stop();
-                    _wmiWatcherAcer?.Dispose();
-                    _wmiWatcherAcer = null;
-                }
-                catch { }
-
-                if (_hookId != IntPtr.Zero)
-                {
-                    UnhookWindowsHookEx(_hookId);
-                    _hookId = IntPtr.Zero;
-                }
+                    try { apg?.Stop(); apg?.Dispose(); } catch { }
+                    try { acer?.Stop(); acer?.Dispose(); } catch { }
+                });
             }
         }
     }

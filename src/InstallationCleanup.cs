@@ -51,6 +51,8 @@ internal static class InstallationCleanup
                 foreach (string name in new[] { "WebView2-Evergreen", "WebView2-Test-Evergreen", "game_sync.json",
                     "rgb_profiles.json", "crash.log", "schtasks.log", "last-error.txt", "last-setup-error.txt", "cleanup-report.txt" })
                     TryRemove(Path.Combine(UserRoot, name), () => RemoveUserEntry(name));
+                foreach (string corruptFile in Directory.EnumerateFiles(UserRoot, "rgb_profiles.json.corrupt-*"))
+                    TryRemove(corruptFile, () => SafeFile.DeleteTree(corruptFile, directory: false));
                 TryRemove(UserRoot, () =>
                 {
                     if (Directory.EnumerateFileSystemEntries(UserRoot).Any())
@@ -61,6 +63,13 @@ internal static class InstallationCleanup
         }
         if (uninstall)
         {
+            string commonPrograms = Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
+            foreach (string folderName in new[] { "Predator Control", "Nitro Control" })
+            {
+                string shortcutDir = Path.Combine(commonPrograms, folderName);
+                if (Directory.Exists(shortcutDir) && SecureLaunch.IsAdminOnlyDirectory(shortcutDir))
+                    TryRemove(shortcutDir, () => SafeFile.DeleteTree(shortcutDir, directory: true));
+            }
             const string key = @"Software\PredatorControl";
             TryRemove(@"HKCU\" + key, () =>
                 Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key, throwOnMissingSubKey: false));

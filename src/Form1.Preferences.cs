@@ -116,13 +116,13 @@ namespace PredatorControlApp
 
         private void SaveCurveToRegistry(string name, List<Point> points)
         {
+            string data = string.Join(";", points.Select(p => $"{p.X},{p.Y}"));
             DebounceHelper.Debounce($"Curve_{name}", () =>
             {
                 try
                 {
                     using var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\PredatorControl");
-                    string data = string.Join(";", points.Select(p => $"{p.X},{p.Y}"));
-                    key.SetValue(name, data);
+                    CompatibilitySettings.Write(key, name, data);
                 }
                 catch { }
             }, 300);
@@ -152,6 +152,7 @@ namespace PredatorControlApp
         {
             try
             {
+                ThemeManager.ApplyChassisDefault(_wmi.Capabilities.ChassisFamily);
                 using var key = Registry.CurrentUser.CreateSubKey(@"SOFTWARE\PredatorControl");
                 int savedPower = GetInt(key, "Power", 0x01, 0x00, 0xFF);
                 int savedFan = GetInt(key, "Fan", 0x01, 0x00, 0xFF);
@@ -219,7 +220,11 @@ namespace PredatorControlApp
                 if (savedCurveEnabled == 1 && fanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanCurve))
                 { _fanCurveEnabled = true; _curveAwaitingSensors = true; }
 
-                if (CompatibilitySettings.Read(key, "Fan") != null && !(fanMode == 3 && _fanCurveEnabled)) ApplyFanMode(fanMode, fanBtn);
+                bool hasSavedFan = CompatibilitySettings.Read(key, "Fan") != null;
+                bool deferManualFanBehavior = hasSavedFan && fanMode == 0x03 && !_fanCurveEnabled &&
+                    _wmi.Capabilities.CanWrite(HardwareFeature.FanManual);
+                if (hasSavedFan && !(fanMode == 3 && _fanCurveEnabled) && !deferManualFanBehavior)
+                    ApplyFanMode(fanMode, fanBtn);
                 if (_wmi.Capabilities.SupportsCoolBoost && GetInt(key, "CoolBoostEnabled", 0, 0, 1) == 1)
                     Task.Run(() => { try { _wmi.SetCoolBoost(true); } catch { } });
 
@@ -231,6 +236,12 @@ namespace PredatorControlApp
                     }
                     else
                     {
+                        if (deferManualFanBehavior)
+                        {
+                            HighlightBtn(_btnCustomFan, ref _activeFanBtn);
+                            _lblFanStatus.Text = "Custom";
+                            UpdateCustomFanLayout(true);
+                        }
                         _cpuFanSlider.Value = savedFanSpeedCpu;
                         _gpuFanSlider.Value = savedFanSpeedGpu;
                         _lblCpuFanSpeedHdr.Text = $"CPU FAN: {savedFanSpeedCpu}%";
@@ -248,6 +259,7 @@ namespace PredatorControlApp
                         {
                             try
                             {
+                                if (deferManualFanBehavior) _wmi.SetFanBehavior(3);
                                 _wmi.SetFanSpeed((byte)cpuSpd, (byte)gpuSpd);
                                 if (hasAux) _wmi.SetAuxFanSpeed((byte)auxSpd);
                             }
@@ -337,7 +349,20 @@ namespace PredatorControlApp
                 int savedOverlay = GetInt(key, "OverlayEnabled", 0, 0, 1);
                 if (savedOverlay == 1)
                 {
-                    BeginInvoke(() => SetOverlayVisible(true));
+                    if (IsHandleCreated)
+                    {
+                        SafeInvoke(() => SetOverlayVisible(true));
+                    }
+                    else
+                    {
+                        EventHandler? onShown = null;
+                        onShown = (_, _) =>
+                        {
+                            Shown -= onShown;
+                            if (!IsDisposed) SafeInvoke(() => SetOverlayVisible(true));
+                        };
+                        Shown += onShown;
+                    }
                 }
 
                 // Jelli Desktop Companion
@@ -531,45 +556,65 @@ namespace PredatorControlApp
             _startupStatusReason = "";
             bool Missing(string reason) { _startupStatusReason = reason; return false; }
             object? service = null, folder = null, logon = null, boot = null;
+            var comObjects = new List<object>();
+            void ReleaseAll()
+            {
+                for (int i = comObjects.Count - 1; i >= 0; i--)
+                {
+                    var obj = comObjects[i];
+                    if (obj != null && System.Runtime.InteropServices.Marshal.IsComObject(obj))
+                        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(obj);
+                }
+            }
             try
             {
                 service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!);
+                if (service != null) comObjects.Add(service);
                 ((dynamic)service!).Connect();
                 folder = ((dynamic)service).GetFolder(@"\");
-                logon = ((dynamic)folder).GetTask(StartupTaskName);
-                boot = ((dynamic)folder).GetTask(BootTaskName);
+                if (folder != null) comObjects.Add(folder);
+                logon = ((dynamic)folder!).GetTask(StartupTaskName);
+                if (logon != null) comObjects.Add(logon);
+                boot = ((dynamic)folder!).GetTask(BootTaskName);
+                if (boot != null) comObjects.Add(boot);
                 string? executable = null;
+                using var identity = WindowsIdentity.GetCurrent();
                 foreach (var pair in new[] { (Task: logon, Argument: "-hidden"), (Task: boot, Argument: "--boot-limit") })
                 {
-                    dynamic task = pair.Task;
-                    dynamic definition = task.Definition;
-                    if (!(bool)task.Enabled || (int)definition.Actions.Count != 1 || (int)definition.Principal.RunLevel != 1) return Missing("Task disabled or unexpected actions/run level.");
-                    string principal = definition.Principal.UserId;
-                    using var identity = WindowsIdentity.GetCurrent();
+                    dynamic task = pair.Task!;
+                    object defObj = task.Definition;
+                    comObjects.Add(defObj);
+                    dynamic definition = defObj;
+                    object actionsObj = definition.Actions;
+                    comObjects.Add(actionsObj);
+                    object principalObj = definition.Principal;
+                    comObjects.Add(principalObj);
+                    if (!(bool)task.Enabled || (int)((dynamic)actionsObj).Count != 1 || (int)((dynamic)principalObj).RunLevel != 1)
+                        return Missing("Task disabled or unexpected actions/run level.");
+                    string principal = ((dynamic)principalObj).UserId;
                     var actualSid = principal.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase)
                         ? new SecurityIdentifier(principal) : (SecurityIdentifier)new NTAccount(principal).Translate(typeof(SecurityIdentifier));
                     var expectedSid = pair.Argument == "--boot-limit"
                         ? new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) : identity.User!;
                     if (!actualSid.Equals(expectedSid)) return Missing("Unexpected task account: " + principal);
-                    dynamic action = definition.Actions[1];
+                    object actionObj = ((dynamic)actionsObj)[1];
+                    comObjects.Add(actionObj);
+                    dynamic action = actionObj;
                     string path = action.Path;
                     if ((int)action.Type != 0 || (string)action.Arguments != pair.Argument || !SecureLaunch.IsAdminOnly(path) ||
-                        !string.Equals((string)action.WorkingDirectory, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase)) return Missing("Task action or protected path mismatch: " + path);
-                    if (executable != null && !executable.Equals(path, StringComparison.OrdinalIgnoreCase)) return Missing("Task executable paths differ.");
+                        !string.Equals((string)action.WorkingDirectory, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
+                        return Missing("Task action or protected path mismatch: " + path);
+                    if (executable != null && !executable.Equals(path, StringComparison.OrdinalIgnoreCase))
+                        return Missing("Task executable paths differ.");
                     executable = path;
                 }
                 return true;
             }
             catch (Exception ex) { return Missing("Cannot read task configuration: " + ex.Message); }
-            finally
-            {
-                foreach (var item in new[] { boot, logon, folder, service })
-                    if (item != null && System.Runtime.InteropServices.Marshal.IsComObject(item))
-                        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(item);
-            }
+            finally { ReleaseAll(); }
         }
 
-        internal static bool SetStartupEnabled(bool enable)
+        internal static bool SetStartupEnabled(bool enable, bool createShortcut = true)
         {
             lock (StartupLock)
             {
@@ -604,8 +649,9 @@ namespace PredatorControlApp
                     RemoveLegacyRunKey();
                     PredatorKeyHook.RegisterAppKeyInRegistry(executable);
                     // A shortcut is convenience only. Its failure must not roll back verified tasks.
-                    StartupWarningReason = TryStartupShortcut(executable, StartupInstallation.CreateShortcut,
-                        () => StartupInstallation.ShortcutFailureReason);
+                    if (createShortcut)
+                        StartupWarningReason = TryStartupShortcut(executable, StartupInstallation.CreateShortcut,
+                            () => StartupInstallation.ShortcutFailureReason);
                     return true;
                 }
                 catch (Exception ex)
@@ -697,8 +743,7 @@ namespace PredatorControlApp
                 xmlPath = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".xml");
                 byte[] bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(xml)).ToArray();
                 using var held = SecureLaunch.WriteLockedResource(xmlPath, bytes);
-                string account = system ? " /RU \"NT AUTHORITY\\SYSTEM\"" : "";
-                bool success = RunSchtasks($"/Create /TN \"{taskName}\" /XML \"{xmlPath}\"{account} /F") == 0;
+                bool success = RunSchtasks($"/Create /TN \"{taskName}\" /XML \"{xmlPath}\" /F") == 0;
                 if (!success) StartupFailureReason = "Could not register " + taskName + ": " + _lastTaskError;
                 return success;
             }
@@ -711,8 +756,9 @@ namespace PredatorControlApp
             string workingDir = Path.GetDirectoryName(exePath) ?? "";
             string exe = System.Security.SecurityElement.Escape(exePath);
             string dir = System.Security.SecurityElement.Escape(workingDir);
-            string userSid = WindowsIdentity.GetCurrent().User?.Value ?? "";
-            string user = System.Security.SecurityElement.Escape(string.IsNullOrEmpty(userSid) ? WindowsIdentity.GetCurrent().Name : userSid);
+            using var identity = WindowsIdentity.GetCurrent();
+            string userSid = identity.User?.Value ?? "";
+            string user = System.Security.SecurityElement.Escape(string.IsNullOrEmpty(userSid) ? identity.Name : userSid);
 
             return $@"<?xml version=""1.0"" encoding=""UTF-16""?>
 <Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
@@ -723,7 +769,7 @@ namespace PredatorControlApp
     <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{user}</UserId>
-      <Delay>PT0S</Delay>
+      <Delay>PT3S</Delay>
     </LogonTrigger>
   </Triggers>
   <Principals>

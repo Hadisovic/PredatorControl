@@ -32,6 +32,22 @@ namespace PredatorControlApp
 
         internal static string CurrentText => Current.ToString(3);
 
+        internal static bool IsPrereleaseBuild
+        {
+            get
+            {
+                string? info = Assembly.GetExecutingAssembly()
+                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                if (string.IsNullOrEmpty(info)) return false;
+                int plus = info.IndexOf('+');
+                string core = plus >= 0 ? info[..plus] : info;
+                return core.Contains('-');
+            }
+        }
+
+        internal static bool IsNewerVersion(Version v) =>
+            v > Current || (IsPrereleaseBuild && v == Current);
+
         internal static int BuildRevision => Version.TryParse(
             Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version,
             out var version) ? Math.Max(version.Revision, 0) : 0;
@@ -90,7 +106,7 @@ namespace PredatorControlApp
             {
                 if (rel.ValueKind != JsonValueKind.Object) continue;
                 if (Flag(rel, "draft") || Flag(rel, "prerelease")) continue;
-                if (!TryParseTag(Str(rel, "tag_name"), out var v) || v <= current) continue;
+                if (!TryParseTag(Str(rel, "tag_name"), out var v) || !IsNewerVersion(v)) continue;
 
                 notes.AppendLine($"--- {Str(rel, "name", $"v{v.ToString(3)}")} ---")
                      .AppendLine(Str(rel, "body").Trim().Replace("\r\n", "\n").Replace("\n", Environment.NewLine))
@@ -165,19 +181,22 @@ namespace PredatorControlApp
 
         #region Apply
 
-        // GitHub serves release assets from github.com and from *.githubusercontent.com (objects/release-assets/releases).
+        // GitHub serves release assets from github.com/Hadisovic/PredatorControl/* and release-asset CDN hosts.
         internal static bool IsTrustedUpdateUri(Uri uri) =>
             uri.IsAbsoluteUri && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo) &&
             string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
-            (uri.Host.Equals("github.com", OIC) || uri.Host.EndsWith(".githubusercontent.com", OIC) ||
-                uri.Host.Equals("api.github.com", OIC) && uri.AbsolutePath == "/repos/Hadisovic/PredatorControl/releases");
+            ((uri.Host.Equals("github.com", OIC) && uri.AbsolutePath.StartsWith("/Hadisovic/PredatorControl/", OIC)) ||
+                uri.Host.Equals("objects.githubusercontent.com", OIC) ||
+                uri.Host.Equals("release-assets.githubusercontent.com", OIC) ||
+                uri.Host.Equals("github-releases.githubusercontent.com", OIC) ||
+                (uri.Host.Equals("api.github.com", OIC) && uri.AbsolutePath == "/repos/Hadisovic/PredatorControl/releases"));
 
         private static bool IsSafeAssetName(string name) => !string.IsNullOrWhiteSpace(name) && name.Length <= 128 &&
             name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && name is not ("." or "..");
 
         internal static void ValidateUpdateInfo(UpdateInfo info)
         {
-            if (!TryParseTag(info.Tag, out var version) || info.Version != version || version <= Current)
+            if (!TryParseTag(info.Tag, out var version) || info.Version != version || !IsNewerVersion(version))
                 throw new InvalidOperationException("Update metadata must identify a newer release.");
             if (info.TargetFileName != null && !IsSafeAssetName(info.TargetFileName))
                 throw new InvalidOperationException("Update metadata contains an unsafe asset name.");
@@ -226,9 +245,13 @@ namespace PredatorControlApp
             chain.ChainPolicy.RevocationMode = X509RevocationMode.Online;
             chain.ChainPolicy.RevocationFlag = X509RevocationFlag.EntireChain;
             chain.ChainPolicy.UrlRetrievalTimeout = TimeSpan.FromSeconds(10);
-            chain.Build(updateCert);
+            bool built = chain.Build(updateCert);
             if (chain.ChainStatus.Any(s => s.Status.HasFlag(X509ChainStatusFlags.Revoked)))
                 throw new InvalidOperationException("The update's signing certificate has been revoked.");
+            if (!built || chain.ChainStatus.Any(s =>
+                    s.Status.HasFlag(X509ChainStatusFlags.RevocationStatusUnknown) ||
+                    s.Status.HasFlag(X509ChainStatusFlags.OfflineRevocation)))
+                throw new InvalidOperationException("The update's signing certificate chain or revocation status could not be verified.");
         }
 
         private static HttpClient NewTrustedClient(TimeSpan timeout)
@@ -422,7 +445,7 @@ namespace PredatorControlApp
                 if not errorlevel 1 (
                     set /a WAITS+=1
                     if %WAITS% GEQ 60 goto fail
-                    "%SYS%\timeout.exe" /t 1 /nobreak >nul
+                    "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
                     goto wait
                 )
 
@@ -439,11 +462,14 @@ namespace PredatorControlApp
 
                 set /a TRIES=0
                 :swap
-                move /y "%STAGED%" "%TARGET%" >nul 2>&1
-                if not errorlevel 1 goto done
+                copy /y "%STAGED%" "%TARGET%" >nul 2>&1
+                if not errorlevel 1 (
+                    del /f /q "%STAGED%" >nul 2>&1
+                    goto done
+                )
                 set /a TRIES+=1
                 if %TRIES% GEQ 15 goto restore
-                "%SYS%\timeout.exe" /t 1 /nobreak >nul
+                "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
                 goto swap
 
                 :restore
@@ -579,12 +605,16 @@ namespace PredatorControlApp
             bar.MouseDown += (s, e) => Drag(dlg, e);
             dlg.Controls.Add(bar);
 
+            using var boldFont = new Font("Segoe UI", 10f, FontStyle.Bold);
+            using var closeFont = new Font("Segoe UI", 10f);
+            using var bodyFont = new Font("Segoe UI", 9.5f);
+
             var lblTitle = new Label
             {
                 Text = title,
                 Location = new Point(14, 9),
                 AutoSize = true,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Font = boldFont,
                 ForeColor = TitleTextColor,
                 BackColor = Color.Transparent
             };
@@ -597,7 +627,7 @@ namespace PredatorControlApp
                 Location = new Point(W - Bar, 0),
                 Size = new Size(Bar, Bar),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Font = new Font("Segoe UI", 10f),
+                Font = closeFont,
                 ForeColor = TitleTextColor,
                 Cursor = Cursors.Hand
             };
@@ -618,7 +648,7 @@ namespace PredatorControlApp
                 Text = subtitle,
                 Location = new Point(Pad, Bar + 16),
                 Size = new Size(W - Pad * 2, 48),
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Font = boldFont,
                 ForeColor = TextColor,
                 BackColor = Color.Transparent
             });
@@ -635,7 +665,7 @@ namespace PredatorControlApp
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = PanelBg,
                 ForeColor = BodyColor,
-                Font = new Font("Segoe UI", 9.5f)
+                Font = bodyFont
             };
             dlg.Controls.Add(txt);
 

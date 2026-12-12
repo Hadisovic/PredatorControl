@@ -18,10 +18,15 @@ public class RgbProfile
 
 public static class RgbProfileManager
 {
-    private static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PredatorControl",
-        "rgb_profiles.json");
+    private static readonly string FilePath = InitFilePath();
+
+    private static string InitFilePath()
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return string.IsNullOrWhiteSpace(appData)
+            ? string.Empty
+            : Path.Combine(appData, "PredatorControl", "rgb_profiles.json");
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -85,10 +90,12 @@ public static class RgbProfileManager
     private static LoadStatus TryLoad(out List<RgbProfile> profiles)
     {
         profiles = new List<RgbProfile>();
+        if (string.IsNullOrEmpty(FilePath)) return LoadStatus.Missing;
         string json;
         try
         {
             if (!File.Exists(FilePath)) return LoadStatus.Missing;
+            if (new FileInfo(FilePath).Length > 1024 * 1024) return LoadStatus.Corrupt;
             json = SafeFile.ReadText(FilePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -125,11 +132,19 @@ public static class RgbProfileManager
     /// <summary>Moves a damaged profile file aside so the user's data is not destroyed.</summary>
     private static void PreserveDamagedFile()
     {
+        if (string.IsNullOrEmpty(FilePath)) return;
         try
         {
             if (!File.Exists(FilePath)) return;
             string backup = FilePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            SafeFile.WriteText(backup, SafeFile.ReadText(FilePath));
+            if (new FileInfo(FilePath).Length > 1024 * 1024)
+            {
+                File.Move(FilePath, backup, overwrite: true);
+            }
+            else
+            {
+                SafeFile.WriteText(backup, SafeFile.ReadText(FilePath));
+            }
         }
         catch { }
     }
@@ -161,11 +176,18 @@ public static class RgbProfileManager
 
     public static void SaveProfiles(List<RgbProfile> profiles)
     {
-        lock (FileLock) WriteProfiles(profiles);
+        var validated = (profiles ?? [])
+            .Select(Validate)
+            .Where(p => p != null)
+            .Select(p => p!)
+            .ToList();
+        if (validated.Count == 0) validated = CloneDefaults();
+        lock (FileLock) WriteProfiles(validated);
     }
 
     private static void WriteProfiles(List<RgbProfile> profiles)
     {
+        if (string.IsNullOrEmpty(FilePath)) return;
         try
         {
             string json = JsonSerializer.Serialize(profiles, JsonOptions);
@@ -178,6 +200,7 @@ public static class RgbProfileManager
     {
         if (string.IsNullOrWhiteSpace(name)) return;
         name = name.Trim();
+        brightness = Math.Clamp(brightness, 0, 100);
 
         lock (FileLock)
         {

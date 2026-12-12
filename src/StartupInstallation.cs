@@ -168,9 +168,10 @@ internal static class StartupInstallation
         try
         {
             if (!SecureLaunch.IsAdminOnly(executable)) throw new UnauthorizedAccessException("Shortcut target is not protected.");
+            string productTitle = ProductName == "NitroControl" ? "Nitro Control" : "Predator Control";
             string directory = SecureLaunch.CreateAdminOnlyDirectory(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Predator Control"), usersMayRead: true);
-            string final = Path.Combine(directory, "Predator Control.lnk");
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), productTitle), usersMayRead: true);
+            string final = Path.Combine(directory, productTitle + ".lnk");
             if (File.Exists(final) && !SecureLaunch.IsAdminOnly(final)) throw new UnauthorizedAccessException("Existing shortcut is not protected.");
             temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".lnk");
             shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);

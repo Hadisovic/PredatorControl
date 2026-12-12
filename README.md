@@ -6,11 +6,17 @@
 
 **A control panel and desktop companion for compatible Acer Predator and Nitro laptops.**
 
-[Download 1.4.5](https://github.com/Hadisovic/PredatorControl/releases/tag/v1.4.5) · [Source](https://github.com/Hadisovic/PredatorControl/tree/revisions) · [Report a problem](https://github.com/Hadisovic/PredatorControl/issues)
+[Download 1.4.6](https://github.com/Hadisovic/PredatorControl/releases/tag/v1.4.6) · [Source](https://github.com/Hadisovic/PredatorControl/tree/revisions) · [Report a problem](https://github.com/Hadisovic/PredatorControl/issues)
 
 Windows 10 (2004 or later) / Windows 11 · x64 · Administrator approval required
 
 </div>
+
+## What's new in 1.4.6
+
+- **RAM & WebView2 Memory Optimization**: Reduced idle RAM consumption with WebView2 trimming when Jelli is minimized or hidden, leaner telemetry polling allocations, and tightened runtime packaging.
+- **Portable Start with Windows Fix**: Enabling **Start with Windows** from the Portable EXE now reliably registers and launches across Windows startups.
+- **Automatic Setup Updates**: Checking for updates on installed builds now downloads and SHA-256 verifies new Setup releases automatically.
 
 ## What's new in 1.4.5
 
@@ -24,14 +30,14 @@ Windows 10 (2004 or later) / Windows 11 · x64 · Administrator approval require
 
 | Download | Best for | What happens |
 |---|---|---|
-| [Installer](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.5/PredatorControl-Setup-1.4.5.exe) | Regular use on one laptop | Installs the app, adds Start Menu and desktop shortcuts and provides an uninstaller. |
-| [Portable EXE](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.5/PredatorControl-Portable-1.4.5.exe) | Running without a conventional installation | Run one EXE; no shortcut or startup task is created unless you enable startup. |
+| [Installer](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.6/PredatorControl-Setup-1.4.6.exe) | Regular use on one laptop | Installs the app, adds Start Menu and desktop shortcuts and provides an uninstaller. |
+| [Portable EXE](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.6/PredatorControl-Portable-1.4.6.exe) | Running without a conventional installation | Run one EXE; no shortcut or startup task is created unless you enable startup. |
 
 Both contain the complete application and runtime. Jelli uses the Microsoft Edge WebView2 Runtime already installed on Windows. Classic remains available if WebView2 is unavailable.
 
 ### Install
 
-1. Run **PredatorControl-Setup-1.4.5.exe**.
+1. Run **PredatorControl-Setup-1.4.6.exe**.
 2. Open it and approve Windows administrator access.
 3. Leave **Start Predator Control with Windows** checked, or clear it if you prefer manual launch.
 4. Leave **Launch PredatorControl** checked on the finish page to open the app, or launch it later from the desktop shortcut or Start Menu.
@@ -42,7 +48,7 @@ The app installs beneath Program Files. You can delete the downloaded setup file
 
 ### Run portable
 
-1. Keep **PredatorControl-Portable-1.4.5.exe** in a convenient local folder.
+1. Keep **PredatorControl-Portable-1.4.6.exe** in a convenient local folder.
 2. Open it and approve Windows administrator access.
 3. Enable Jelli if the Windows WebView2 Runtime is installed. Classic remains available without it.
 
@@ -105,7 +111,7 @@ Close the old app, then run the new installer or portable EXE. This packaging re
 
 For an older portable startup installation, use the new app to turn **Start with Windows** off and on again so future launches use the new copy. Setup refreshes startup registration when its startup option is selected.
 
-This release reports version **1.4.5**.
+This release reports version **1.4.6**.
 
 > [!TIP]
 > **Jelli troubleshooting after an update**: If Jelli does not work or displays an error after updating from an earlier version, open `C:\Program Files` and delete the `PredatorControlData` folder to allow a clean initialization, then re-launch the application.

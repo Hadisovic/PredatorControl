@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.IO.Pipes;
 using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using PredatorControlApp;
 
 internal static class Wave5LifecycleSecurityTests
@@ -44,6 +46,49 @@ internal static class Wave5LifecycleSecurityTests
             bool hasSession = pipeName.Contains($"_S{proc.SessionId}_", StringComparison.Ordinal);
             bool hasSid = identity.User != null && pipeName.Contains(identity.User.Value, StringComparison.Ordinal);
             return Task.FromResult(hasSession && hasSid);
+        });
+
+        await check("IsTrustedPipeServer and AuthorizeClient succeed on real pipe with ReadPermissions", async () =>
+        {
+            var isTrusted = typeof(SingleInstanceIpc).GetMethod("IsTrustedPipeServer", Static)!;
+            var authorize = typeof(SingleInstanceIpc).GetMethod("AuthorizeClient", Static)!;
+            string testPipe = "PredatorControl_Wave5_IpcTest_" + Guid.NewGuid().ToString("N");
+            var pipeSecurity = new PipeSecurity();
+            pipeSecurity.SetAccessRuleProtection(true, false);
+            using (var id = WindowsIdentity.GetCurrent())
+            {
+                pipeSecurity.AddAccessRule(new PipeAccessRule(
+                    id.User!,
+                    PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
+                    AccessControlType.Allow));
+            }
+
+            using var server = NamedPipeServerStreamAcl.Create(
+                testPipe, PipeDirection.In, 4, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 0, 0, pipeSecurity);
+
+            using var cts = new CancellationTokenSource(5000);
+            var readCmd = typeof(SingleInstanceIpc).GetMethod("ReadCommandAsync", Static)!;
+            var serverTask = Task.Run(async () =>
+            {
+                await server.WaitForConnectionAsync(cts.Token);
+                string? line = await (Task<string?>)readCmd.Invoke(null, [server, cts.Token])!;
+                bool clientAuthorized = (bool)authorize.Invoke(null, [server, "TOGGLE"])!;
+                return (line, clientAuthorized);
+            });
+
+            bool serverTrusted;
+            using (var client = new NamedPipeClientStream(".", testPipe,
+                PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None))
+            {
+                await client.ConnectAsync(cts.Token);
+                serverTrusted = (bool)isTrusted.Invoke(null, [client.SafePipeHandle])!;
+                await client.WriteAsync(Encoding.UTF8.GetBytes("TOGGLE\n"), cts.Token);
+            }
+
+            var (line, clientAuthorized) = await serverTask;
+            return serverTrusted && line == "TOGGLE" && clientAuthorized;
         });
 
         await check("DebounceHelper rejects negative delay and FlushAll waits for in-flight actions", () =>

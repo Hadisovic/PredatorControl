@@ -166,8 +166,8 @@ namespace PredatorControlApp
             {
                 using var deadline = new CancellationTokenSource(timeoutMs);
                 using var client = new NamedPipeClientStream(".", GetPipeName(),
-                    PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.Synchronize, PipeOptions.Asynchronous,
-                    TokenImpersonationLevel.Identification, HandleInheritability.None);
+                    PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
+                    PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
                 client.ConnectAsync(deadline.Token).GetAwaiter().GetResult();
                 if (!IsTrustedPipeServer(client.SafePipeHandle))
                     return false;
@@ -231,7 +231,7 @@ namespace PredatorControlApp
                 {
                     pipeSecurity.AddAccessRule(new PipeAccessRule(
                         currentIdentity.User,
-                        PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.Synchronize,
+                        PipeAccessRights.ReadData | PipeAccessRights.WriteData | PipeAccessRights.ReadAttributes | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
                         AccessControlType.Allow));
                 }
             }

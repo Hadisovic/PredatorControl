@@ -161,15 +161,16 @@ namespace PredatorControlApp
                     catch { }
                 };
                 apg.Start();
+                _wmiWatcherApg = apg;
+                apg = null;
                 if (Volatile.Read(ref _disposed) != 0)
                 {
-                    try { apg.Stop(); } catch { }
-                    apg.Dispose();
-                }
-                else
-                {
-                    _wmiWatcherApg = apg;
-                    apg = null;
+                    var leaked = Interlocked.Exchange(ref _wmiWatcherApg, null);
+                    if (leaked != null)
+                    {
+                        try { leaked.Stop(); } catch { }
+                        leaked.Dispose();
+                    }
                 }
             }
             catch
@@ -207,15 +208,16 @@ namespace PredatorControlApp
                     catch { }
                 };
                 acer.Start();
+                _wmiWatcherAcer = acer;
+                acer = null;
                 if (Volatile.Read(ref _disposed) != 0)
                 {
-                    try { acer.Stop(); } catch { }
-                    acer.Dispose();
-                }
-                else
-                {
-                    _wmiWatcherAcer = acer;
-                    acer = null;
+                    var leaked = Interlocked.Exchange(ref _wmiWatcherAcer, null);
+                    if (leaked != null)
+                    {
+                        try { leaked.Stop(); } catch { }
+                        leaked.Dispose();
+                    }
                 }
             }
             catch

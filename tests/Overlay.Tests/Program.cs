@@ -111,6 +111,7 @@ internal static class Program
         Check(overlay.ScalePercent == 300 && overlay.Width <= Screen.FromControl(overlay).WorkingArea.Width, "300% overlay fits the current monitor");
         Check(Field<Task?>(overlay, "_fpsWorker") == null, "Layout and rendering never start an FPS trace");
         overlay.Hide();
+        passed += Wave6GameSyncFormTests.Run();
         Console.WriteLine($"{passed} overlay checks passed.");
     }
 }

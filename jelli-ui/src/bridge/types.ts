@@ -119,7 +119,12 @@ export interface Compatibility {
 export interface State {
   identity?: DeviceIdentity; compatibility?: Compatibility; lastOperation?: OperationResult | null;
   device?: string; theme?: 'PredatorTeal' | 'NitroCrimson' | 'OledBlack';
-  keyboard?: {kind: 'unknown' | 'binary' | 'rgb' | 'none'; supportsRgb: boolean; zoneCount?: number; effects?: number[]; fixedColor?: string | null; supportsBrightness: boolean; supportsEffectSpeed?: boolean; supportsPower?: boolean; supportsIdleTimeout?: boolean; evidence: string; notice: string};
+  keyboard?: {
+    kind: 'unknown' | 'binary' | 'rgb' | 'none'; supportsRgb: boolean; zoneCount?: number; effects?: number[]; fixedColor?: string | null;
+    supportsBrightness: boolean; supportsEffectSpeed?: boolean; supportsPower?: boolean; supportsIdleTimeout?: boolean;
+    evidence: string; notice: string;
+    rgbMode?: number; zoneColors?: string[]; activeColor?: string | null; selectedZone?: number; brightness?: number; speed?: number;
+  };
   chassisLighting?: ChassisLighting;
   featureRegistry?: FeatureDescriptor[];
   windowsDynamicLighting?: boolean;

@@ -1,4 +1,5 @@
 import { RgbControls } from './components/controls/RgbControls'
+import { KeyboardPreview } from './components/controls/KeyboardPreview'
 import { useEffect, useRef, useState } from 'react'
 import { connect, send, subscribe, reportError } from './bridge/client'
 import type { Layout, State } from './bridge/types'
@@ -124,7 +125,7 @@ export function App() {
             : s.id === 'games' && state
               ? <GameSyncPanel key={s.id} state={state} />
               : <section className={`hardware-card card-${s.id}`} key={s.id}><div className="card-heading"><h2>{s.label}</h2>{s.id === 'power' ? <span className="status-pill">{powerProfileSummary(state?.powerMode, s.controls).activeLabel}</span> : s.id === 'fans' && state?.fanMode ? <span className="status-pill">{state.fanMode}</span> : s.id === 'chassisLogo' && state?.chassisLighting?.state ? <span className="status-pill">{state.chassisLighting.state.enabled ? `${state.chassisLighting.state.mode} · ${state.chassisLighting.state.brightness}%` : 'Off'}</span> : <span aria-hidden="true" className="card-indicator"/>}</div>
-            {s.id === 'rgb' && canPreviewZones(state?.keyboard?.supportsRgb ?? false, s.controls.map(c => c.id), state?.keyboard?.zoneCount ?? 0) && <div className="keyboard-preview" aria-label="Keyboard lighting zones">{Array.from({length: state?.keyboard?.zoneCount ?? 0}, (_, i) => i).map(z => <button aria-label={`Select zone ${z+1}`} key={z} onClick={() => send('control',{id: `rgb.zone${z}`,value:null})}>{Array.from({length:12},(_,i)=><i key={i}/>)}</button>)}</div>}
+            {s.id === 'rgb' && canPreviewZones(state?.keyboard?.supportsRgb ?? false, s.controls.map(c => c.id), state?.keyboard?.zoneCount ?? 0) && <KeyboardPreview keyboard={state?.keyboard} controls={s.controls} />}
             {s.id === 'keyboard' && state?.keyboard?.fixedColor && <div className="single-color-keyboard" style={{color: state.keyboard.fixedColor}} aria-label="Fixed-color keyboard backlight"><div>{Array.from({length:42},(_,i) => <i key={i}/>)}</div><span>RED · SINGLE COLOR</span></div>}
             <>{s.id === 'rgb' ? <RgbControls controls={s.controls} zoneCount={state?.keyboard?.zoneCount ?? 0}/> : <div className="controls">{s.controls.map(c => <HardwareControl key={c.id} control={c}/>)}</div>}</>
             {s.id === 'chassisLogo' && state?.chassisLighting && <p className="footnote">{state.chassisLighting.canVerify ? 'Hardware readback verified.' : 'Firmware readback unverified; showing last applied state.'} {state.chassisLighting.evidence}</p>}

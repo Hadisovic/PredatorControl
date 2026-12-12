@@ -103,3 +103,122 @@ export function groupRgbControls<T extends {id: string}>(controls: T[], zoneCoun
     remaining: controls.filter(c => c.id !== 'rgb.mode' && c.id !== 'rgb.all' && !/^rgb\.zone\d+$/.test(c.id) && !/^rgb\.preset\d+$/.test(c.id))
   }
 }
+
+export type KeyboardPreviewEffect =
+  | 'rgb-fx-static'
+  | 'rgb-fx-breathing'
+  | 'rgb-fx-neon'
+  | 'rgb-fx-wave'
+  | 'rgb-fx-shifting'
+  | 'rgb-fx-zoom'
+  | 'rgb-fx-meteor'
+  | 'rgb-fx-twinkling'
+  | 'rgb-fx-off'
+
+const EFFECT_CLASSES: Record<number, KeyboardPreviewEffect> = {
+  0: 'rgb-fx-static',
+  1: 'rgb-fx-breathing',
+  2: 'rgb-fx-neon',
+  3: 'rgb-fx-wave',
+  4: 'rgb-fx-shifting',
+  5: 'rgb-fx-zoom',
+  6: 'rgb-fx-meteor',
+  7: 'rgb-fx-twinkling',
+  8: 'rgb-fx-off',
+}
+
+function validHexColor(raw: unknown, fallback = '#00e6b4'): string {
+  return typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim() : fallback
+}
+
+export interface KeyboardPreviewModel {
+  effectClass: KeyboardPreviewEffect
+  rgbMode: number
+  isOff: boolean
+  brightnessRatio: number
+  durationMs: number
+  activeColor: string
+  allZonesSelected: boolean
+  zones: { color: string; isSelected: boolean }[]
+}
+
+export function computeKeyboardPreview(
+  keyboard: {
+    zoneCount?: number
+    effects?: number[]
+    rgbMode?: number
+    zoneColors?: string[]
+    activeColor?: string | null
+    selectedZone?: number
+    brightness?: number
+    speed?: number
+  } | undefined,
+  controls: { id: string; value?: unknown; accent?: string | null }[] = []
+): KeyboardPreviewModel {
+  const count = Number.isInteger(keyboard?.zoneCount) && (keyboard?.zoneCount ?? 0) >= 1 && (keyboard?.zoneCount ?? 0) <= 4
+    ? (keyboard!.zoneCount as number)
+    : 4
+
+  let rgbMode = typeof keyboard?.rgbMode === 'number' && keyboard.rgbMode >= 0 && keyboard.rgbMode <= 8
+    ? keyboard.rgbMode
+    : -1
+  if (rgbMode < 0) {
+    const modeCtrl = controls.find(c => c.id === 'rgb.mode')
+    const idx = typeof modeCtrl?.value === 'number' ? modeCtrl.value : 0
+    const effects = keyboard?.effects
+    rgbMode = effects && idx >= 0 && idx < effects.length ? effects[idx] : (idx >= 0 && idx <= 8 ? idx : 0)
+  }
+
+  const brightnessCtrl = controls.find(c => c.id === 'rgb.brightness')
+  const rawBrightness = typeof keyboard?.brightness === 'number'
+    ? keyboard.brightness
+    : typeof brightnessCtrl?.value === 'number' ? brightnessCtrl.value : 100
+  const brightness = Math.max(0, Math.min(100, Math.round(rawBrightness)))
+
+  const speedCtrl = controls.find(c => c.id === 'rgb.speed')
+  const rawSpeed = typeof keyboard?.speed === 'number'
+    ? keyboard.speed
+    : typeof speedCtrl?.value === 'number' ? speedCtrl.value : 50
+  const speed = Math.max(1, Math.min(100, Math.round(rawSpeed)))
+
+  const zoneColors: string[] = []
+  for (let i = 0; i < count; i++) {
+    const ctrl = controls.find(c => c.id === `rgb.zone${i}`)
+    zoneColors.push(validHexColor(keyboard?.zoneColors?.[i] ?? ctrl?.accent, '#00e6b4'))
+  }
+
+  const colorCtrl = controls.find(c => c.id === 'rgb.color')
+  const activeColor = validHexColor(keyboard?.activeColor ?? colorCtrl?.value ?? zoneColors[0], '#00e6b4')
+
+  let selectedZone = typeof keyboard?.selectedZone === 'number' ? keyboard.selectedZone : -2
+  if (selectedZone < -1 || selectedZone >= count) {
+    const activeBtn = Array.from({ length: count }, (_, i) => i).find(i => controls.find(c => c.id === `rgb.zone${i}`)?.value === true)
+    selectedZone = activeBtn !== undefined ? activeBtn : -1
+  }
+
+  const allCtrl = controls.find(c => c.id === 'rgb.all')
+  const allZonesSelected = rgbMode === 0 && (selectedZone === -1 || allCtrl?.value === true)
+
+  const isOff = rgbMode === 8 || brightness === 0
+  const effectClass: KeyboardPreviewEffect = isOff ? 'rgb-fx-off' : (EFFECT_CLASSES[rgbMode] ?? 'rgb-fx-static')
+
+  const durationMs = (rgbMode === 6 || rgbMode === 7)
+    ? Math.round(2800 - ((speed - 1) / 99) * 1900)
+    : Math.round(4200 - ((speed - 1) / 99) * 3100)
+
+  const zones = zoneColors.map((zColor, i) => ({
+    color: rgbMode === 0 ? zColor : activeColor,
+    isSelected: rgbMode === 0 && (selectedZone === i),
+  }))
+
+  return {
+    effectClass,
+    rgbMode,
+    isOff,
+    brightnessRatio: rgbMode === 8 ? 0 : brightness / 100,
+    durationMs,
+    activeColor,
+    allZonesSelected,
+    zones,
+  }
+}

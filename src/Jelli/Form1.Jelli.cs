@@ -238,7 +238,10 @@ public partial class Form1 : IJelliBackend
             ApplyPresetColor(ColorTranslator.FromHtml(text));
         };
         for (int i = 0; i < _btnPresetColors.Length; i++) rgb.Add(Button($"rgb.preset{i}", PresetColorNames[i], _btnPresetColors[i]));
-        rgb.Add(new("rgb.color", "Zone color", "color", ColorTranslator.ToHtml(_currentZoneColors[Math.Clamp(_selectedZone, 0, _currentZoneColors.Length - 1)]), _btnCustomColor?.Enabled ?? false));
+        Color activeRgbColor = SelectedRgbMode == 0
+            ? _currentZoneColors[Math.Clamp(_selectedZone, 0, _currentZoneColors.Length - 1)]
+            : (_colorPicker?.Color ?? _currentZoneColors[0]);
+        rgb.Add(new("rgb.color", "Zone color", "color", ColorTranslator.ToHtml(activeRgbColor), _btnCustomColor?.Enabled ?? false));
 
         var profiles = RgbProfileManager.LoadProfiles();
         var currentProfile = RgbProfileManager.GetActiveProfile();
@@ -256,8 +259,8 @@ public partial class Form1 : IJelliBackend
             var profList = RgbProfileManager.LoadProfiles();
             if (idx >= 0 && idx < profList.Count)
             {
-                if (InvokeRequired) BeginInvoke(new Action(() => ApplyRgbProfile(profList[idx])));
-                else ApplyRgbProfile(profList[idx]);
+                if (InvokeRequired) BeginInvoke(new Action(() => { ApplyRgbProfile(profList[idx]); _jelli?.PublishState(); }));
+                else { ApplyRgbProfile(profList[idx]); _jelli?.PublishState(); }
             }
         };
         _jelliActions["rgb.profile.save"] = _ => {
@@ -452,6 +455,18 @@ public partial class Form1 : IJelliBackend
                 evidence = _wmi.Keyboard.Evidence,
                 notice = _keyboardNotice ?? "Startup preserves your firmware lighting until you save a compatible preference.",
                 state = _wmi.KeyboardControl.State,
+                rgbMode = keyboardUi.Rgb ? SelectedRgbMode : -1,
+                zoneColors = keyboardUi.Rgb
+                    ? Enumerable.Range(0, keyboardUi.ZoneCount).Select(i => ColorTranslator.ToHtml(_currentZoneColors[i])).ToArray()
+                    : Array.Empty<string>(),
+                activeColor = keyboardUi.Rgb
+                    ? ColorTranslator.ToHtml(SelectedRgbMode == 0
+                        ? _currentZoneColors[Math.Clamp(_selectedZone, 0, _currentZoneColors.Length - 1)]
+                        : (_colorPicker?.Color ?? _currentZoneColors[0]))
+                    : null,
+                selectedZone = keyboardUi.Rgb ? _selectedZone : -1,
+                brightness = keyboardUi.Rgb ? (_brightnessSlider?.Value ?? 100) : 100,
+                speed = keyboardUi.Rgb ? (_speedSlider?.Value ?? 50) : 50,
             },
             chassisLighting = new {
                 supported = capabilities.SupportsChassisLogo,

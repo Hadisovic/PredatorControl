@@ -388,3 +388,157 @@
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* Reactive Keyboard RGB Preview */
+.dashboard .keyboard-preview {
+  background: #081016;
+  border-color: #ffffff1a;
+  box-shadow: inset 0 1px 0 #ffffff08, 0 8px 18px #00000033;
+}
+.dashboard .keyboard-preview button {
+  position: relative;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--zone-color, #00e6b4) 10%, transparent);
+  transition: box-shadow .18s, background-color .18s;
+}
+.dashboard .keyboard-preview button.zone-selected {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--zone-color, var(--jelli-accent)) 75%, #ffffff);
+  background: color-mix(in srgb, var(--zone-color, #00e6b4) 16%, transparent);
+}
+.dashboard .keyboard-preview i {
+  border-color: color-mix(in srgb, var(--zone-color, #00e6b4) 85%, #ffffff);
+  background: color-mix(in srgb, var(--zone-color, #00e6b4) 24%, transparent);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--zone-color, #00e6b4) 30%, transparent);
+  opacity: calc(0.16 + 0.84 * var(--kb-brightness, 1));
+  transition: border-color .18s, background-color .18s, opacity .18s;
+}
+.dashboard .keyboard-preview.is-off button {
+  background: #ffffff04;
+}
+.dashboard .keyboard-preview.is-off i {
+  border-color: #3a4c56;
+  background: #1a242a;
+  box-shadow: none;
+  opacity: 0.25;
+}
+
+/* 1: Breathing */
+.dashboard .keyboard-preview.rgb-fx-breathing:not(.is-off) i {
+  animation: kbBreathing var(--kb-duration, 2600ms) ease-in-out infinite;
+}
+@keyframes kbBreathing {
+  0%, 100% {
+    opacity: calc(0.14 + 0.14 * var(--kb-brightness, 1));
+    box-shadow: none;
+  }
+  50% {
+    opacity: calc(0.22 + 0.78 * var(--kb-brightness, 1));
+    box-shadow: 0 0 7px color-mix(in srgb, var(--zone-color, #00e6b4) 55%, transparent);
+  }
+}
+
+/* 2: Neon (all zones synced spectrum cycle) */
+.dashboard .keyboard-preview.rgb-fx-neon:not(.is-off) button {
+  background: #ffffff08;
+}
+.dashboard .keyboard-preview.rgb-fx-neon:not(.is-off) i {
+  animation: kbSpectrum var(--kb-duration, 2600ms) linear infinite;
+}
+
+/* 3: Wave (left-to-right rainbow wave across columns 0..15) */
+.dashboard .keyboard-preview.rgb-fx-wave:not(.is-off) button {
+  background: #ffffff08;
+}
+.dashboard .keyboard-preview.rgb-fx-wave:not(.is-off) i {
+  animation: kbSpectrum var(--kb-duration, 2600ms) linear infinite;
+  animation-delay: calc(var(--col-idx, 0) * var(--kb-duration, 2600ms) / -16);
+}
+
+@keyframes kbSpectrum {
+  0%, 100% { border-color: #ff3b5c; background: #ff3b5c3d; box-shadow: 0 0 6px #ff3b5c4d; }
+  17%      { border-color: #ff9f1c; background: #ff9f1c3d; box-shadow: 0 0 6px #ff9f1c4d; }
+  33%      { border-color: #b7ff3c; background: #b7ff3c3d; box-shadow: 0 0 6px #b7ff3c4d; }
+  50%      { border-color: #00e6b4; background: #00e6b43d; box-shadow: 0 0 6px #00e6b44d; }
+  67%      { border-color: #00b8ff; background: #00b8ff3d; box-shadow: 0 0 6px #00b8ff4d; }
+  83%      { border-color: #b54bff; background: #b54bff3d; box-shadow: 0 0 6px #b54bff4d; }
+}
+
+/* 4: Shifting (flowing blocks sweeping across columns) */
+.dashboard .keyboard-preview.rgb-fx-shifting:not(.is-off) i {
+  animation: kbShifting var(--kb-duration, 2600ms) ease-in-out infinite;
+  animation-delay: calc(var(--col-idx, 0) * var(--kb-duration, 2600ms) / -16);
+}
+@keyframes kbShifting {
+  0%, 100% {
+    border-color: color-mix(in srgb, var(--zone-color, #00e6b4) 90%, #ffffff);
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 38%, transparent);
+    opacity: calc(0.22 + 0.78 * var(--kb-brightness, 1));
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--zone-color, #00e6b4) 35%, #23343d);
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 8%, transparent);
+    opacity: calc(0.14 + 0.25 * var(--kb-brightness, 1));
+  }
+}
+
+/* 5: Zoom (center-out pulse using --center-dist) */
+.dashboard .keyboard-preview.rgb-fx-zoom:not(.is-off) i {
+  animation: kbZoom var(--kb-duration, 2600ms) ease-in-out infinite;
+  animation-delay: calc(var(--center-dist, 0) * var(--kb-duration, 2600ms) / -10);
+}
+@keyframes kbZoom {
+  0%, 100% {
+    opacity: calc(0.14 + 0.16 * var(--kb-brightness, 1));
+    box-shadow: none;
+  }
+  40% {
+    opacity: calc(0.25 + 0.75 * var(--kb-brightness, 1));
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 42%, transparent);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--zone-color, #00e6b4) 55%, transparent);
+  }
+}
+
+/* 6: Meteor (fast bright streak sweeping left-to-right with fade trail) */
+.dashboard .keyboard-preview.rgb-fx-meteor:not(.is-off) i {
+  animation: kbMeteor var(--kb-duration, 1800ms) linear infinite;
+  animation-delay: calc(var(--col-idx, 0) * var(--kb-duration, 1800ms) / -16);
+}
+@keyframes kbMeteor {
+  0% {
+    border-color: #ffffff;
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 65%, #ffffff);
+    opacity: calc(0.25 + 0.75 * var(--kb-brightness, 1));
+    box-shadow: 0 0 8px var(--zone-color, #00e6b4);
+  }
+  22% {
+    border-color: var(--zone-color, #00e6b4);
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 26%, transparent);
+    opacity: calc(0.18 + 0.45 * var(--kb-brightness, 1));
+    box-shadow: none;
+  }
+  55%, 100% {
+    border-color: color-mix(in srgb, var(--zone-color, #00e6b4) 30%, #24333c);
+    background: transparent;
+    opacity: calc(0.12 + 0.12 * var(--kb-brightness, 1));
+    box-shadow: none;
+  }
+}
+
+/* 7: Twinkling (staggered per-keycap sparkles) */
+.dashboard .keyboard-preview.rgb-fx-twinkling:not(.is-off) i {
+  animation: kbTwinkle var(--kb-duration, 1800ms) ease-in-out infinite;
+  animation-delay: calc(var(--twinkle-slot, 0) * var(--kb-duration, 1800ms) / -12);
+}
+@keyframes kbTwinkle {
+  0%, 70%, 100% {
+    opacity: calc(0.14 + 0.14 * var(--kb-brightness, 1));
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 10%, transparent);
+    box-shadow: none;
+  }
+  30% {
+    border-color: #ffffff;
+    opacity: calc(0.25 + 0.75 * var(--kb-brightness, 1));
+    background: color-mix(in srgb, var(--zone-color, #00e6b4) 55%, #ffffff);
+    box-shadow: 0 0 7px var(--zone-color, #00e6b4);
+  }
+}

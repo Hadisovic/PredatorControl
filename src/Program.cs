@@ -27,11 +27,15 @@ namespace PredatorControlApp
             {
                 try
                 {
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(2,
+                        forceGc ? GCCollectionMode.Aggressive : GCCollectionMode.Optimized,
+                        blocking: forceGc,
+                        compacting: true);
                     if (forceGc)
-                    {
-                        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                         GC.WaitForPendingFinalizers();
-                    }
+
                     if (!PredatorKeyHook.IsLowLevelHookActive)
                     {
                         using var proc = Process.GetCurrentProcess();

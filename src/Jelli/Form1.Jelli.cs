@@ -640,6 +640,7 @@ public partial class Form1 : IJelliBackend
             _ = Task.Run(TerminateWebView2Processes);
             if (showClassicWindow)
             {
+                EnsureClassicChromeAttached();
                 Opacity = 1;
                 ShowApp();
             }
@@ -679,7 +680,11 @@ public partial class Form1 : IJelliBackend
         fanMode = _lblFanStatus?.Text ?? "",
         gpuMode = _activeGpuModeBtn?.Text,
         fps = _overlayForm?.Visible == true ? _overlayForm.CurrentFps : null,
-        overlay = _overlayForm?.Visible == true
+        overlay = _overlayForm?.Visible == true,
+        throttleReasons = _cachedThrottleReasons,
+        auxFan = new { supported = _wmi.HasAuxFan || _wmi.Capabilities.CanWrite(HardwareFeature.AuxFan), rpm = _auxFanRpm },
+        batteryNotice = GetBatteryNotice(),
+        gameSyncStatus = _lblGameSyncStatus?.Text ?? ""
     };
     async Task<object?> IJelliBackend.Action(string id, JsonElement data)
     {

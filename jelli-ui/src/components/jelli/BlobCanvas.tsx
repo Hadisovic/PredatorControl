@@ -373,9 +373,13 @@ export function BlobCanvas({onActivate, onContext, onDrag}: {onActivate: () => v
     const draw = (time: number) => {
       if (isSuspended()) { lastFrameTime = 0; nextDrawTime = 0; raf = requestAnimationFrame(draw); return }
       // High-refresh displays otherwise render this small canvas at 165/240 Hz.
-      // Keep upstream time-delta physics while limiting actual drawing to 60 Hz.
+      // Scale frame cadence by activity: 60 Hz interactive/blinking, 30 Hz calm idle, 15 Hz sleeping.
+      const prevExpr = prevExpressionRef.current
+      const isSleepingIdle = prevExpr === 'sleepy' && sleepTransitionRef.current >= 1 && !draggingStateRef.current && !mouseNearBlob
+      const isCalmIdle = prevExpr === 'idle' && !draggingStateRef.current && !mouseNearBlob && !isBlinkingRef.current && popRef.current < 0.005
+      const frameMs = isSleepingIdle ? 1000 / 15 : isCalmIdle ? 1000 / 30 : 1000 / 60
       if (time < nextDrawTime) { raf = requestAnimationFrame(draw); return }
-      nextDrawTime = nextDrawTime === 0 ? time + 1000 / 60 : Math.max(nextDrawTime + 1000 / 60, time)
+      nextDrawTime = nextDrawTime === 0 ? time + frameMs : Math.max(nextDrawTime + frameMs, time)
 
       ctx.setTransform(1, 0, 0, 1, 0, 0)
       ctx.clearRect(0, 0, w, h)

@@ -30,7 +30,7 @@ namespace PredatorControlApp
 
         internal static Version Current => Norm(Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0));
 
-        internal static string CurrentText => Current.ToString(3);
+        internal static string CurrentText => Current.Revision > 0 ? Current.ToString(4) : Current.ToString(3);
 
         internal static bool IsPrereleaseBuild
         {
@@ -48,12 +48,11 @@ namespace PredatorControlApp
         internal static bool IsNewerVersion(Version v) =>
             v > Current || (IsPrereleaseBuild && v == Current);
 
-        internal static int BuildRevision => Version.TryParse(
-            Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version,
-            out var version) ? Math.Max(version.Revision, 0) : 0;
+        internal static int BuildRevision => 0;
 
-
-        private static Version Norm(Version v) => new(v.Major, v.Minor, Math.Max(v.Build, 0));
+        private static Version Norm(Version v) => v.Revision > 0
+            ? new(v.Major, v.Minor, Math.Max(v.Build, 0), v.Revision)
+            : new(v.Major, v.Minor, Math.Max(v.Build, 0));
 
         internal static bool TryParseTag(string tag, out Version v)
         {
@@ -108,7 +107,7 @@ namespace PredatorControlApp
                 if (Flag(rel, "draft") || Flag(rel, "prerelease")) continue;
                 if (!TryParseTag(Str(rel, "tag_name"), out var v) || !IsNewerVersion(v)) continue;
 
-                notes.AppendLine($"--- {Str(rel, "name", $"v{v.ToString(3)}")} ---")
+                notes.AppendLine($"--- {Str(rel, "name", $"v{(v.Revision > 0 ? v.ToString(4) : v.ToString(3))}")} ---")
                      .AppendLine(Str(rel, "body").Trim().Replace("\r\n", "\n").Replace("\n", Environment.NewLine))
                      .AppendLine();
 

@@ -168,7 +168,11 @@ internal sealed class JelliHostForm : Form
         string profile = BrowserProfilePath(_persist);
         var options = new CoreWebView2EnvironmentOptions
         {
-            AdditionalBrowserArguments = "--disable-gpu --disable-background-networking --disable-component-update --disable-extensions --disable-speech-api --js-flags=\"--max-old-space-size=48 --optimize-for-size\""
+            AdditionalBrowserArguments =
+                "--disable-gpu --disable-background-networking --disable-component-update --disable-extensions " +
+                "--disable-speech-api --num-raster-threads=1 --renderer-process-limit=1 --disable-sync --no-pings --disable-default-apps " +
+                "--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,AutofillServerCommunication,CertificateTransparencyComponentUpdater " +
+                "--js-flags=\"--max-old-space-size=16 --max-semi-space-size=1 --optimize-for-size\""
         };
         // Prevent a user-controlled browser or arguments from being used by this elevated host.
         Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", browser);
@@ -299,8 +303,7 @@ internal sealed class JelliHostForm : Form
     private void PublishTick()
     {
         if (!_ready || _gaming) return;
-        if (_surface == "compact") Send(new { version = 1, type = "telemetry", data = _backend.Telemetry() });
-        else PublishState();
+        Send(new { version = 1, type = "telemetry", data = _backend.Telemetry() });
     }
 
     private async void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -422,7 +425,11 @@ internal sealed class JelliHostForm : Form
         _creatureY = flyout ? Math.Clamp((_anchor.Y - Top) / scale, 0, Math.Max(0, height - 180)) : 0;
         SendLayout();
         if (surface != "compact") PublishState();
-        else if (_ready) Program.TrimWorkingSet(forceGc: false);
+        else if (_ready)
+        {
+            TrimWebViewMemory();
+            Program.TrimWorkingSet(forceGc: false);
+        }
     }
     internal void MoveToAnchor(Point anchor)
     {
@@ -457,6 +464,18 @@ internal sealed class JelliHostForm : Form
     internal static Point Clamp(Point point, Size size, Rectangle work) => new(
         Math.Clamp(point.X, work.Left, Math.Max(work.Left, work.Right - size.Width)),
         Math.Clamp(point.Y, work.Top, Math.Max(work.Top, work.Bottom - size.Height)));
+    private void TrimWebViewMemory()
+    {
+        try
+        {
+            var core = _web.CoreWebView2;
+            if (core == null) return;
+            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch { }
+    }
+
     private void SendLayout() => Send(new { version = 1, type = "layout", data = new {
         surface = _surface, creatureX = _creatureX, creatureY = _creatureY,
         flyout = _isFlyout,

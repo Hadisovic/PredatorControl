@@ -7,9 +7,9 @@
 [Setup]
 AppId={{864743A4-42D1-4D15-A327-8CCEA718C2A1}
 AppName=Predator Control
-AppVersion=1.4.5
-VersionInfoVersion=1.4.5.0
-VersionInfoProductVersion=1.4.5
+AppVersion=1.4.5.1
+VersionInfoVersion=1.4.5.1
+VersionInfoProductVersion=1.4.5.1
 AppPublisher=Hadisovic
 AppPublisherURL=https://github.com/Hadisovic/PredatorControl
 DefaultDirName={autopf}\PredatorControl
@@ -21,7 +21,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir={#OutputDir}
-OutputBaseFilename=PredatorControl-Setup-1.4.5
+OutputBaseFilename=PredatorControl-Setup-1.4.5.1
 SetupIconFile=..\src\appicon.ico
 UninstallDisplayIcon={app}\{code:ProductExe}
 Compression=lzma2/ultra64

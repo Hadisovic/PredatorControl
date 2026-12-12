@@ -14,28 +14,75 @@ namespace PredatorControlApp
 
         private DarkScrollPanel _buildTarget = null!;
         private PredatorButton? _btnBatteryReport;
+        private PictureBox? _picTitleIcon;
         private Label? _lblCloseBtn, _lblMinBtn, _lblPredatorKeyHdr;
         private int _externalMonitorSectionHeight;
         private static readonly string[] ClassicTabNames = { "Overview", "Hardware", "Keyboard", "Games", "Settings" };
 
-        private void BuildUI()
+        private void EnsureClassicChromeAttached()
+        {
+            if (_classicChromeAttached) return;
+            _classicChromeAttached = true;
+
+            int initialW = S(540);
+            ClientSize = new Size(initialW, S(480));
+            FormBorderStyle = FormBorderStyle.Sizable;
+            ControlBox = false;
+            MinimumSize = new Size(S(460), S(320));
+            MaximumSize = Size.Empty;
+            StartPosition = FormStartPosition.CenterScreen;
+            try
+            {
+                var extIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (extIcon != null)
+                {
+                    Icon = extIcon;
+                    if (_picTitleIcon != null && _picTitleIcon.Image == null)
+                        _picTitleIcon.Image = extIcon.ToBitmap();
+                }
+            }
+            catch { }
+
+            if (_pnlTabContainer != null) Controls.Add(_pnlTabContainer);
+            if (_pnlTabBar != null) Controls.Add(_pnlTabBar);
+            if (_pnlTitle != null) Controls.Add(_pnlTitle);
+            _pnlTitle?.BringToFront();
+            _pnlTabBar?.BringToFront();
+
+            EnableDarkTitleBar();
+            ApplyCurrentTheme();
+            ApplyCapabilityUi();
+            PerformCustomLayout();
+            AdjustWindowHeightToActiveTab();
+        }
+
+        private void BuildUI(bool attachChrome = true)
         {
             Controls.Clear();
             _separators.Clear();
+            _classicChromeAttached = attachChrome;
             var theme = ThemeManager.Current;
             BackColor = theme.FormBg;
             ForeColor = Color.White;
 
             int initialW = S(540);
             ClientSize = new Size(initialW, S(480));
-
-            FormBorderStyle = FormBorderStyle.Sizable;
-            ControlBox = false;
-            Text = string.Empty;
-            MinimumSize = new Size(S(460), S(320));
-            MaximumSize = Size.Empty;
-            StartPosition = FormStartPosition.CenterScreen;
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            if (attachChrome)
+            {
+                FormBorderStyle = FormBorderStyle.Sizable;
+                ControlBox = false;
+                Text = string.Empty;
+                MinimumSize = new Size(S(460), S(320));
+                MaximumSize = Size.Empty;
+                StartPosition = FormStartPosition.CenterScreen;
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            }
+            else
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                Location = new Point(-32000, -32000);
+            }
 
             int pad = S(24);
             int gap = S(6);
@@ -43,7 +90,7 @@ namespace PredatorControlApp
             int switchH = S(30);
 
             // 1. Title bar
-            _pnlTitle = new Panel { Width = ClientSize.Width, Height = S(40), Dock = DockStyle.None, BackColor = theme.TitleBarBg };
+            _pnlTitle = new Panel { Width = initialW, Height = S(40), Dock = DockStyle.None, BackColor = theme.TitleBarBg };
             _pnlTitle.MouseDown += TitleBar_MouseDown;
 
             var picIcon = new PictureBox
@@ -53,12 +100,16 @@ namespace PredatorControlApp
                 Location = new Point(pad - S(4), S(12)),
                 BackColor = Color.Transparent
             };
-            try
+            _picTitleIcon = picIcon;
+            if (attachChrome)
             {
-                var extIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                if (extIcon != null) picIcon.Image = extIcon.ToBitmap();
+                try
+                {
+                    var extIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    if (extIcon != null) picIcon.Image = extIcon.ToBitmap();
+                }
+                catch { }
             }
-            catch { }
             picIcon.MouseDown += TitleBar_MouseDown;
             _pnlTitle.Controls.Add(picIcon);
 
@@ -112,7 +163,7 @@ namespace PredatorControlApp
 
             // 2. Tab Navigation Bar (matches Jelli 5-tab layout)
             _pnlTabBar = new Panel { Height = S(42), Dock = DockStyle.None, BackColor = theme.TitleBarBg };
-            int contentW = ClientSize.Width - pad * 2;
+            int contentW = initialW - pad * 2;
             int tabW = (contentW - 4 * gap) / 5;
             for (int i = 0; i < 5; i++)
             {
@@ -156,11 +207,14 @@ namespace PredatorControlApp
                 _tabPanels[i] = panel;
                 _pnlTabContainer.Controls.Add(panel);
             }
-            Controls.Add(_pnlTabContainer);
-            Controls.Add(_pnlTabBar);
-            Controls.Add(_pnlTitle);
-            _pnlTitle.BringToFront();
-            _pnlTabBar.BringToFront();
+            if (attachChrome)
+            {
+                Controls.Add(_pnlTabContainer);
+                Controls.Add(_pnlTabBar);
+                Controls.Add(_pnlTitle);
+                _pnlTitle.BringToFront();
+                _pnlTabBar.BringToFront();
+            }
             _contentPanel = _tabPanels[0];
 
             // ========================================================================================
@@ -177,7 +231,7 @@ namespace PredatorControlApp
             _lblCpuTemp = MakeLabel("--\u00b0C", _lblCpuHdr.Right + S(6), y, FontBodyBold, Color.White);
             _lblCpuTemp.AutoSize = true;
 
-            int midX = ClientSize.Width / 2;
+            int midX = initialW / 2;
             _lblGpuHdr = MakeLabel("GPU:", midX + S(10), y, FontBody, Color.FromArgb(120, 120, 135));
             _lblGpuHdr.AutoSize = true;
             _lblGpuTemp = MakeLabel("--\u00b0C", _lblGpuHdr.Right + S(6), y, FontBodyBold, Color.White);
@@ -1749,7 +1803,7 @@ namespace PredatorControlApp
 
         private void RepositionTelemetryLabels()
         {
-            if (_contentPanel == null || _lblCpuHdr == null) return;
+            if (!_classicChromeAttached || _contentPanel == null || _lblCpuHdr == null) return;
             int pad = S(24);
             int midX = ClientSize.Width / 2;
 
@@ -1795,7 +1849,7 @@ namespace PredatorControlApp
 
         private void PerformCustomLayout()
         {
-            if (_contentPanel == null || _lblTitle == null) return;
+            if (!_classicChromeAttached || _contentPanel == null || _lblTitle == null) return;
 
             if (_pnlTitle != null && _pnlTabBar != null && _pnlTabContainer != null)
             {
@@ -2084,7 +2138,7 @@ namespace PredatorControlApp
 
         private void AdjustWindowHeightToActiveTab()
         {
-            if (WindowState == FormWindowState.Minimized || WindowState == FormWindowState.Maximized) return;
+            if (!_classicChromeAttached || WindowState == FormWindowState.Minimized || WindowState == FormWindowState.Maximized) return;
             var activePanel = (_activeTabIndex >= 0 && _activeTabIndex < _tabPanels.Length) ? _tabPanels[_activeTabIndex] : _contentPanel;
             int contentBottom = GetTabContentHeight(activePanel);
             if (contentBottom <= 0) return;

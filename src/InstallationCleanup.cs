@@ -114,7 +114,7 @@ internal static class InstallationCleanup
             bool loader = name.Equals("WebView2Loader.dll", StringComparison.OrdinalIgnoreCase) &&
                 File.Exists(entry) && !Directory.Exists(entry) && SecureLaunch.IsAdminOnly(entry);
             bool knownDirectory = Directory.Exists(entry) &&
-                (name is "browser" or "native" or "tasks" or "logs" or "reports" or "backup" or "update") &&
+                (name is "browser" or "native" or "tasks" or "logs" or "reports" or "backup" or "update" or "portable") &&
                 SecureLaunch.IsSystemOwnedDirectory(entry);
             if (!loader && !knownDirectory)
                 throw new IOException("Unrecognized data entry: " + entry);

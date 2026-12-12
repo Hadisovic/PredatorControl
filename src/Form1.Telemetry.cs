@@ -536,17 +536,20 @@ namespace PredatorControlApp
             _auxFanRpm = snap.AuxFanRpm;
 
             // Zero-allocation cached debounced telemetry updates (no GC allocations on idle)
+            bool tempsChanged = false;
             if (_prevCpuTemp != _cpuTemp)
             {
                 _lblCpuTemp.Text = FormatTemp(_cpuTemp);
                 _lblCpuTemp.ForeColor = TempColor(_cpuTemp ?? 0);
                 _prevCpuTemp = _cpuTemp;
+                tempsChanged = true;
             }
             if (_prevGpuTemp != _gpuTemp)
             {
                 _lblGpuTemp.Text = FormatTemp(_gpuTemp);
                 _lblGpuTemp.ForeColor = TempColor(_gpuTemp ?? 0);
                 _prevGpuTemp = _gpuTemp;
+                tempsChanged = true;
             }
 
             if (_prevCpuFanRpm != _cpuFanRpm)
@@ -565,7 +568,8 @@ namespace PredatorControlApp
                 _prevAuxFanRpm = _auxFanRpm;
             }
 
-            _trayIcon.Text = $"Predator Control\nCPU: {FormatTemp(_cpuTemp)}  GPU: {FormatTemp(_gpuTemp)}";
+            if (tempsChanged)
+                _trayIcon.Text = $"Predator Control\nCPU: {FormatTemp(_cpuTemp)}  GPU: {FormatTemp(_gpuTemp)}";
 
             if (_fanCurveForm != null && !_fanCurveForm.IsDisposed)
                 _fanCurveForm.UpdateTemps(_cpuTemp ?? 0, _gpuTemp ?? 0);

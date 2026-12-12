@@ -74,68 +74,144 @@ namespace PredatorControlApp
             return (null, null, null);
         }
 
-        private PerformanceCounter? _cpuPowerCounter;
+        private const uint PDH_FMT_DOUBLE = 0x00000200;
+        private const int PDH_MORE_DATA = unchecked((int)0x800007D2);
+
+        [StructLayout(LayoutKind.Explicit, Size = 16)]
+        private struct PDH_FMT_COUNTERVALUE
+        {
+            [FieldOffset(0)] public uint CStatus;
+            [FieldOffset(8)] public double doubleValue;
+        }
+
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        private static extern int PdhOpenQueryW(IntPtr szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        private static extern int PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+        [DllImport("pdh.dll")]
+        private static extern int PdhCollectQueryData(IntPtr hQuery);
+
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        private static extern int PdhGetFormattedCounterValue(IntPtr hCounter, uint dwFormat, out uint lpdwType, out PDH_FMT_COUNTERVALUE pValue);
+
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+        private static extern int PdhExpandWildCardPathW(IntPtr szDataSource, string szWildCardPath, IntPtr mszExpandedPathList, ref uint pcchPathListLength, uint dwFlags);
+
+        [DllImport("pdh.dll")]
+        private static extern int PdhCloseQuery(IntPtr hQuery);
+
+        private IntPtr _pdhPowerQuery;
+        private IntPtr _pdhPowerCounter;
         private bool _cpuPowerInitAttempted;
         private long _cpuPowerRetryAfter;
-        private PerformanceCounter? _cpuFrequencyCounter;
-        private PerformanceCounter? _cpuPerfCounter;
+
+        private IntPtr _pdhCpuQuery;
+        private IntPtr _pdhFreqCounter;
+        private IntPtr _pdhPerfCounter;
         private bool _cpuFrequencyInitAttempted;
         private long _cpuFrequencyRetryAfter;
 
+        private void CloseCpuFrequencyQuery()
+        {
+            IntPtr q = Interlocked.Exchange(ref _pdhCpuQuery, IntPtr.Zero);
+            _pdhFreqCounter = IntPtr.Zero;
+            _pdhPerfCounter = IntPtr.Zero;
+            if (q != IntPtr.Zero) { try { PdhCloseQuery(q); } catch { } }
+        }
+
+        private void CloseCpuPowerQuery()
+        {
+            IntPtr q = Interlocked.Exchange(ref _pdhPowerQuery, IntPtr.Zero);
+            _pdhPowerCounter = IntPtr.Zero;
+            if (q != IntPtr.Zero) { try { PdhCloseQuery(q); } catch { } }
+        }
+
+        private static string? ExpandFirstWildcardCounter(string wildcard)
+        {
+            uint len = 0;
+            int status = PdhExpandWildCardPathW(IntPtr.Zero, wildcard, IntPtr.Zero, ref len, 0);
+            if (status != PDH_MORE_DATA && status != 0) return null;
+            if (len < 2 || len > 32768) return null;
+
+            IntPtr buf = Marshal.AllocHGlobal((int)len * sizeof(char));
+            try
+            {
+                if (PdhExpandWildCardPathW(IntPtr.Zero, wildcard, buf, ref len, 0) != 0) return null;
+                string? first = Marshal.PtrToStringUni(buf);
+                return string.IsNullOrWhiteSpace(first) ? null : first;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buf);
+            }
+        }
+
         private int? GetCpuClockMhz()
         {
-            if (_cpuFrequencyCounter == null &&
+            if (_pdhCpuQuery == IntPtr.Zero &&
                 (!_cpuFrequencyInitAttempted || Stopwatch.GetTimestamp() >= _cpuFrequencyRetryAfter))
             {
                 _cpuFrequencyInitAttempted = true;
                 _cpuFrequencyRetryAfter = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
+                IntPtr q = IntPtr.Zero;
                 try
                 {
-                    var category = new PerformanceCounterCategory("Processor Information");
-                    string? totalInstance = category.GetInstanceNames()
-                        .FirstOrDefault(name => name.Equals("_Total", StringComparison.OrdinalIgnoreCase));
-                    if (totalInstance != null && category.CounterExists("Processor Frequency"))
+                    if (PdhOpenQueryW(IntPtr.Zero, IntPtr.Zero, out q) == 0 &&
+                        PdhAddEnglishCounterW(q, @"\Processor Information(_Total)\Processor Frequency", IntPtr.Zero, out IntPtr freq) == 0)
                     {
-                        _cpuFrequencyCounter = new PerformanceCounter(
-                            "Processor Information", "Processor Frequency", totalInstance, true);
-                        _cpuFrequencyCounter.NextValue();
-                        if (category.CounterExists("% Processor Performance"))
+                        if (PdhAddEnglishCounterW(q, @"\Processor Information(_Total)\% Processor Performance", IntPtr.Zero, out IntPtr perf) != 0)
+                            perf = IntPtr.Zero;
+
+                        if (PdhCollectQueryData(q) == 0)
                         {
-                            _cpuPerfCounter = new PerformanceCounter(
-                                "Processor Information", "% Processor Performance", totalInstance, true);
-                            _cpuPerfCounter.NextValue();
+                            _pdhCpuQuery = q;
+                            _pdhFreqCounter = freq;
+                            _pdhPerfCounter = perf;
+                            q = IntPtr.Zero;
                         }
                     }
                 }
-                catch
+                catch { }
+                finally
                 {
-                    _cpuFrequencyCounter?.Dispose();
-                    _cpuFrequencyCounter = null;
-                    _cpuPerfCounter?.Dispose();
-                    _cpuPerfCounter = null;
+                    if (q != IntPtr.Zero) { try { PdhCloseQuery(q); } catch { } }
                 }
+                // Wait for the next tick (~500ms) so rate-based % Processor Performance has two samples.
+                return null;
             }
+
+            if (_pdhCpuQuery == IntPtr.Zero || _pdhFreqCounter == IntPtr.Zero) return null;
 
             try
             {
-                if (_cpuFrequencyCounter == null) return null;
-                float mhz = _cpuFrequencyCounter.NextValue();
-                if (_cpuPerfCounter != null)
+                if (PdhCollectQueryData(_pdhCpuQuery) != 0 ||
+                    PdhGetFormattedCounterValue(_pdhFreqCounter, PDH_FMT_DOUBLE, out _, out var freqVal) != 0 ||
+                    freqVal.CStatus is not (0 or 1))
                 {
-                    float perfPct = _cpuPerfCounter.NextValue();
-                    if (float.IsFinite(perfPct) && perfPct is > 0 and <= 500)
-                        mhz *= perfPct / 100f;
+                    CloseCpuFrequencyQuery();
+                    _cpuFrequencyRetryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+                    return null;
                 }
-                return float.IsFinite(mhz) && mhz is >= 100 and <= 10000
+
+                double mhz = freqVal.doubleValue;
+                if (_pdhPerfCounter != IntPtr.Zero &&
+                    PdhGetFormattedCounterValue(_pdhPerfCounter, PDH_FMT_DOUBLE, out _, out var perfVal) == 0 &&
+                    perfVal.CStatus is (0 or 1))
+                {
+                    double perfPct = perfVal.doubleValue;
+                    if (double.IsFinite(perfPct) && perfPct is > 0 and <= 500)
+                        mhz *= perfPct / 100.0;
+                }
+
+                return double.IsFinite(mhz) && mhz is >= 100 and <= 10000
                     ? (int)Math.Round(mhz)
                     : null;
             }
             catch
             {
-                _cpuFrequencyCounter?.Dispose();
-                _cpuFrequencyCounter = null;
-                _cpuPerfCounter?.Dispose();
-                _cpuPerfCounter = null;
+                CloseCpuFrequencyQuery();
                 _cpuFrequencyRetryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
                 return null;
             }
@@ -143,55 +219,62 @@ namespace PredatorControlApp
 
         private float? GetCpuPower()
         {
-            if (_cpuPowerCounter == null &&
+            if (_pdhPowerQuery == IntPtr.Zero &&
                 (!_cpuPowerInitAttempted || Stopwatch.GetTimestamp() >= _cpuPowerRetryAfter))
             {
                 _cpuPowerInitAttempted = true;
                 _cpuPowerRetryAfter = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
+                IntPtr q = IntPtr.Zero;
                 try
                 {
-                    _cpuPowerCounter = new PerformanceCounter("Energy Meter", "Power", "rapl_package0_pkg", true);
-                    _cpuPowerCounter.NextValue(); // Prime the initial reading
-                }
-                catch
-                {
-                    _cpuPowerCounter?.Dispose();
-                    _cpuPowerCounter = null;
-                    try
+                    if (PdhOpenQueryW(IntPtr.Zero, IntPtr.Zero, out q) == 0)
                     {
-                        var cat = new PerformanceCounterCategory("Energy Meter");
-                        var instances = cat.GetInstanceNames();
-                        var pkgInst = instances.FirstOrDefault(i => i.Contains("pkg", StringComparison.OrdinalIgnoreCase));
-                        if (pkgInst != null)
+                        IntPtr ctr = IntPtr.Zero;
+                        if (PdhAddEnglishCounterW(q, @"\Energy Meter(rapl_package0_pkg)\Power", IntPtr.Zero, out ctr) != 0)
                         {
-                            _cpuPowerCounter = new PerformanceCounter("Energy Meter", "Power", pkgInst, true);
-                            _cpuPowerCounter.NextValue();
+                            string? path = ExpandFirstWildcardCounter(@"\Energy Meter(*pkg*)\Power");
+                            if (path == null || PdhAddEnglishCounterW(q, path, IntPtr.Zero, out ctr) != 0)
+                                ctr = IntPtr.Zero;
+                        }
+
+                        if (ctr != IntPtr.Zero && PdhCollectQueryData(q) == 0)
+                        {
+                            _pdhPowerQuery = q;
+                            _pdhPowerCounter = ctr;
+                            q = IntPtr.Zero;
                         }
                     }
-                    catch
-                    {
-                        _cpuPowerCounter?.Dispose();
-                        _cpuPowerCounter = null;
-                    }
                 }
+                catch { }
+                finally
+                {
+                    if (q != IntPtr.Zero) { try { PdhCloseQuery(q); } catch { } }
+                }
+                // Wait for the next tick so the Energy Meter differential sample is ready.
+                return null;
             }
 
-            if (_cpuPowerCounter != null)
+            if (_pdhPowerQuery == IntPtr.Zero || _pdhPowerCounter == IntPtr.Zero) return null;
+
+            try
             {
-                try
+                if (PdhCollectQueryData(_pdhPowerQuery) != 0 ||
+                    PdhGetFormattedCounterValue(_pdhPowerCounter, PDH_FMT_DOUBLE, out _, out var val) != 0 ||
+                    val.CStatus is not (0 or 1))
                 {
-                    float mw = _cpuPowerCounter.NextValue();
-                    if (float.IsFinite(mw) && mw is > 0 and <= 1000000)
-                    {
-                        return mw / 1000.0f; // mW to Watts
-                    }
-                }
-                catch
-                {
-                    _cpuPowerCounter?.Dispose();
-                    _cpuPowerCounter = null;
+                    CloseCpuPowerQuery();
                     _cpuPowerRetryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+                    return null;
                 }
+
+                double mw = val.doubleValue;
+                if (double.IsFinite(mw) && mw is > 0 and <= 1000000)
+                    return (float)(mw / 1000.0);
+            }
+            catch
+            {
+                CloseCpuPowerQuery();
+                _cpuPowerRetryAfter = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
             }
 
             return null;
@@ -429,9 +512,8 @@ namespace PredatorControlApp
         {
             try
             {
-                _cpuPowerCounter?.Dispose();
-                _cpuFrequencyCounter?.Dispose();
-                _cpuPerfCounter?.Dispose();
+                CloseCpuPowerQuery();
+                CloseCpuFrequencyQuery();
                 _wakeSignal.Dispose();
                 _cts.Dispose();
             }

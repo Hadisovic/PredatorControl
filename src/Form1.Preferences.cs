@@ -18,6 +18,7 @@ namespace PredatorControlApp
 
         private void ApplyCurrentTheme()
         {
+            if (!_classicChromeAttached) return;
             var theme = ThemeManager.Current;
             BackColor = theme.FormBg;
             _pnlTitle.BackColor = theme.TitleBarBg;
@@ -629,6 +630,7 @@ namespace PredatorControlApp
                     RemoveLegacyRunKey();
                     bool removed = RemoveStartupTasks(RunSchtasks, StartupTasksAbsent);
                     PredatorKeyHook.UnregisterAppKeyInRegistry();
+                    if (removed) StartupInstallation.CleanupStagedPortableIfIdle();
                     return removed;
                 }
                 bool registrationStarted = false;
@@ -906,6 +908,7 @@ namespace PredatorControlApp
             {
                 bool tasksGone = RemoveStartupTasks(RunSchtasks, StartupTasksAbsent);
                 PredatorKeyHook.UnregisterAppKeyInRegistry();
+                if (tasksGone) StartupInstallation.CleanupStagedPortableIfIdle();
                 return tasksGone;
             }
         }

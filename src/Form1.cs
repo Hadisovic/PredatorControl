@@ -344,6 +344,8 @@ namespace PredatorControlApp
 
         #region Constructor & Lifecycle
 
+        private bool _classicChromeAttached;
+
         public Form1(SingleInstanceIpc? ipc = null, WmiController? hardware = null)
         {
             _wmi = hardware ?? new WmiController();
@@ -353,10 +355,19 @@ namespace PredatorControlApp
 
             _dpiScale = DeviceDpi / 96f;
 
+            int jelliPref = 1;
+            try
+            {
+                using var k = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\PredatorControl");
+                if (k != null) jelliPref = GetInt(k, "JelliEnabled", 1, 0, 1);
+            }
+            catch { }
+            bool preferClassicOnBoot = jelliPref == 0 || Environment.GetCommandLineArgs().Contains("--legacy-ui");
+
             _internalDisplayGdiName = DisplayCcdController.GetInternalDisplayGdiName();
             _maxHz = DisplayCcdController.GetMaxRefreshRate(_internalDisplayGdiName);
 
-            BuildUI();
+            BuildUI(attachChrome: preferClassicOnBoot);
             BuildTrayMenu();
             SetupSystemTray();
 
@@ -374,8 +385,11 @@ namespace PredatorControlApp
 
             LoadMemory();
             ApplyCapabilityUi();
-            PerformCustomLayout();
-            AdjustWindowHeightToActiveTab();
+            if (_classicChromeAttached)
+            {
+                PerformCustomLayout();
+                AdjustWindowHeightToActiveTab();
+            }
             StartFanSafetyWatchdog();
 
             try
@@ -432,17 +446,10 @@ namespace PredatorControlApp
             };
 
             ThemeManager.ThemeChanged += OnThemeChanged;
-            ApplyCurrentTheme();
+            if (_classicChromeAttached)
+                ApplyCurrentTheme();
 
-            int jelliPref = 1;
-            try
-            {
-                using var k = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\PredatorControl");
-                if (k != null) jelliPref = GetInt(k, "JelliEnabled", 1, 0, 1);
-            }
-            catch { }
-
-            if (jelliPref == 0 || Environment.GetCommandLineArgs().Contains("--legacy-ui"))
+            if (preferClassicOnBoot)
             {
                 _jelliFallback = true;
                 Opacity = 1;
@@ -454,7 +461,7 @@ namespace PredatorControlApp
 
             Shown += async (s, e) =>
             {
-                EnableDarkTitleBar();
+                if (_classicChromeAttached) EnableDarkTitleBar();
                 Updater.ShowPendingNotes(this);
                 if (IsHiddenStartup) HideApp();
                 CheckPredatorSenseConflict();
@@ -501,8 +508,8 @@ namespace PredatorControlApp
                     await StartJelliAsync();
                 }
 
-                // Trim working set once startup and WebView2 initialization settle without forcing a blocking Gen2 GC.
-                if (!IsDisposed) Program.TrimWorkingSet(forceGc: false);
+                // Compact startup Gen2/LOH allocations once Jelli & WMI settle.
+                if (!IsDisposed) Program.TrimWorkingSet(forceGc: true);
             };
         }
 
@@ -982,6 +989,7 @@ namespace PredatorControlApp
 
             if (_jelli != null && !_jelliFallback) { _jelli.OpenDashboard(); return; }
 
+            EnsureClassicChromeAttached();
             Opacity = 1;
             AllowSetForegroundWindow(ASFW_ANY);
             Show();

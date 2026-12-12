@@ -51,10 +51,52 @@ internal static class StartupInstallation
         // denies write/delete sharing and stays open through image identity, hash, copy and publication.
         using var source = SafeFile.OpenRead(current);
         VerifyRunningImage(source);
-        if (!current.Equals(Path.Combine(Root, ProductName + ".exe"), StringComparison.OrdinalIgnoreCase) ||
-            !SecureLaunch.IsAdminOnly(current))
-            throw new IOException("Install Predator Control with Setup to enable Start with Windows.");
-        return current;
+        if (current.Equals(Path.Combine(Root, ProductName + ".exe"), StringComparison.OrdinalIgnoreCase) &&
+            SecureLaunch.IsAdminOnly(current))
+            return current;
+
+        // Portable Start with Windows: stage a hash-verified, admin-only copy under PredatorControlData\portable
+        // so SYSTEM/HighestAvailable scheduled tasks never point into user-writable folders (Downloads/Desktop).
+        SecureLaunch.CreateAdminOnlyDirectory(SecureLaunch.ProtectedDataDir);
+        string portableDir = SecureLaunch.CreateAdminOnlyDirectory(
+            Path.Combine(SecureLaunch.ProtectedDataDir, "portable"), usersMayRead: true);
+        source.Position = 0;
+        string hash = Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant();
+        string destination = Path.Combine(portableDir, ProductName + ".exe");
+        string tempPath = Path.Combine(portableDir, ".staging-" + Guid.NewGuid().ToString("N") + ".exe");
+        try
+        {
+            source.Position = 0;
+            using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                source.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+            VerifyInstalled(tempPath, hash);
+            File.Move(tempPath, destination, overwrite: true);
+            VerifyInstalled(destination, hash);
+            return destination;
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    internal static void CleanupStagedPortableIfIdle()
+    {
+        try
+        {
+            string portableDir = Path.Combine(SecureLaunch.ProtectedDataDir, "portable");
+            if (!Directory.Exists(portableDir)) return;
+            string current = Environment.ProcessPath ?? "";
+            if (!string.IsNullOrEmpty(current) &&
+                Path.GetFullPath(current).StartsWith(Path.GetFullPath(portableDir).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (!SecureLaunch.IsAdminOnlyDirectory(portableDir)) return;
+            SafeFile.DeleteTree(portableDir, directory: true);
+        }
+        catch { }
     }
 
     internal static string PrepareDestination()

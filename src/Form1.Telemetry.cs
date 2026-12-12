@@ -13,8 +13,9 @@ namespace PredatorControlApp
     {
         #region Game Sync Handlers
 
-        private DashboardSnapshot CaptureCurrentState()
+        private DashboardSnapshot CaptureCurrentState(bool trackTouchedOnly = false)
         {
+            bool touch = !trackTouchedOnly;
             return new DashboardSnapshot
             {
                 PowerMode = GetCurrentPowerByte(),
@@ -30,9 +31,34 @@ namespace PredatorControlApp
                 RgbR = _wmi.LastR,
                 RgbG = _wmi.LastG,
                 RgbB = _wmi.LastB,
+                ZoneColors = (Color[])_currentZoneColors.Clone(),
                 WasWinKeyLocked = _switchWinKeyLock?.Checked ?? false,
-                WasLcdOverdriveEnabled = _switchLcdOverdrive?.Checked ?? true
+                WasLcdOverdriveEnabled = _switchLcdOverdrive?.Checked ?? true,
+                TouchPower = touch,
+                TouchFan = touch,
+                TouchRefreshRate = touch,
+                TouchBatteryLimit = touch,
+                TouchRgb = touch,
+                TouchWinKey = touch,
+                TouchLcdOverdrive = touch
             };
+        }
+
+        internal static bool ShouldApplyGamePowerMode(HardwareCapabilities capabilities, byte powerMode, bool isOnAc) =>
+            powerMode != GameProfile.DontChangeMode &&
+            capabilities.PowerModes.Any(m => m.Value == powerMode) &&
+            capabilities.AllowsPower(powerMode, isOnAc);
+
+        internal static bool ShouldApplyGameBatteryLimit(int profileBatteryLimit, bool currentLimitChecked) =>
+            profileBatteryLimit >= 0 && (profileBatteryLimit == 1) != currentLimitChecked;
+
+        internal static Color[]? ResolveGameRgbProfileColors(GameProfile profile, IReadOnlyList<RgbProfile> rgbProfiles)
+        {
+            if (profile.RgbMode != 0 || string.IsNullOrWhiteSpace(profile.RgbProfileName))
+                return null;
+            var match = rgbProfiles.FirstOrDefault(p =>
+                string.Equals(p.Name, profile.RgbProfileName.Trim(), StringComparison.OrdinalIgnoreCase));
+            return match != null ? RgbProfileManager.ParseZoneColors(match.Zones) : null;
         }
 
         private byte GetCurrentPowerByte()
@@ -89,55 +115,89 @@ namespace PredatorControlApp
             finally
             {
                 _isGameSyncOverriding = false;
-                if (!IsDisposed && !_isClosing) ApplyCapabilityUi();
+                if (!IsDisposed && !_isClosing)
+                {
+                    ApplyCapabilityUi();
+                    _jelli?.PublishState();
+                }
                 _gameSyncTransitionLock.Release();
             }
         }
 
         private async Task ApplyGameProfile(GameProfile profile)
         {
-            _lblGameSyncStatus.Text = $"Active \u2014 {profile.DisplayName}";
+            string displayLabel = string.IsNullOrWhiteSpace(profile.DisplayName) ? profile.ExecutableName : profile.DisplayName;
+            _lblGameSyncStatus.Text = $"Active \u2014 {displayLabel}";
 
-            _gameSync.SetPreGameSnapshot(CaptureCurrentState());
-
-            if (_wmi.Capabilities.PowerModes.Any(m => m.Value == profile.PowerMode))
-                ApplyPowerMode(profile.PowerMode, PowerByteToBtn(profile.PowerMode), persistPreference: false);
-
-            if (profile.FanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanManual))
+            var snap = _gameSync.PreGameSnapshot;
+            if (snap == null)
             {
-                _fanCurveEnabled = false;
-                HighlightBtn(_btnFixedSpeed, ref _activeCustomSubBtn);
-                _cpuFanSlider.Enabled = true;
-                _gpuFanSlider.Enabled = true;
-
-                int cpuSpeed = profile.CpuFanSpeed >= 10 ? Math.Clamp(profile.CpuFanSpeed, _cpuFanSlider.Minimum, _cpuFanSlider.Maximum) : _cpuFanSlider.Value;
-                int gpuSpeed = profile.GpuFanSpeed >= 10 ? Math.Clamp(profile.GpuFanSpeed, _gpuFanSlider.Minimum, _gpuFanSlider.Maximum) : _gpuFanSlider.Value;
-                if (profile.CpuFanSpeed >= 10)
-                {
-                    _cpuFanSlider.Value = cpuSpeed;
-                    _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
-                }
-                if (profile.GpuFanSpeed >= 10)
-                {
-                    _gpuFanSlider.Value = gpuSpeed;
-                    _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
-                }
-                ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode), persistPreference: false,
-                    afterBehavior: () => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+                snap = CaptureCurrentState(trackTouchedOnly: true);
+                _gameSync.SetPreGameSnapshot(snap);
             }
-            else
+
+            bool isOnAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+            if (ShouldApplyGamePowerMode(_wmi.Capabilities, profile.PowerMode, isOnAc))
             {
-                ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode), persistPreference: false);
+                snap.TouchPower = true;
+                ApplyPowerMode(profile.PowerMode, PowerByteToBtn(profile.PowerMode), persistPreference: false);
+            }
+
+            if (profile.FanMode != GameProfile.DontChangeMode)
+            {
+                if (profile.FanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanManual))
+                {
+                    snap.TouchFan = true;
+                    _fanCurveEnabled = false;
+                    HighlightBtn(_btnFixedSpeed, ref _activeCustomSubBtn);
+                    _cpuFanSlider.Enabled = true;
+                    _gpuFanSlider.Enabled = true;
+
+                    int cpuSpeed = profile.CpuFanSpeed >= 0
+                        ? Math.Clamp(profile.CpuFanSpeed, _cpuFanSlider.Minimum, _cpuFanSlider.Maximum)
+                        : _cpuFanSlider.Value;
+                    int gpuSpeed = profile.GpuFanSpeed >= 0
+                        ? Math.Clamp(profile.GpuFanSpeed, _gpuFanSlider.Minimum, _gpuFanSlider.Maximum)
+                        : _gpuFanSlider.Value;
+                    if (profile.CpuFanSpeed >= 0)
+                    {
+                        _cpuFanSlider.Value = cpuSpeed;
+                        _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
+                    }
+                    if (profile.GpuFanSpeed >= 0)
+                    {
+                        _gpuFanSlider.Value = gpuSpeed;
+                        _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
+                    }
+                    ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode), persistPreference: false,
+                        afterBehavior: () => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+                }
+                else
+                {
+                    HardwareFeature fanFeature = profile.FanMode == 0x02 ? HardwareFeature.FanMax : HardwareFeature.FanAuto;
+                    if (_wmi.Capabilities.CanWrite(fanFeature))
+                    {
+                        snap.TouchFan = true;
+                        ApplyFanMode(profile.FanMode, FanByteToBtn(profile.FanMode), persistPreference: false);
+                    }
+                }
             }
 
             if (profile.RefreshRate > 0)
+            {
+                snap.TouchRefreshRate = true;
                 ApplyDisplayMode(profile.RefreshRate, (profile.RefreshRate <= 60 || _btnMaxHz == null) ? _btn60Hz : _btnMaxHz, persistPreference: false);
+            }
 
-            if (profile.BatteryLimit >= 0)
+            if (ShouldApplyGameBatteryLimit(profile.BatteryLimit, _switchBatteryLimit.Checked))
+            {
+                snap.TouchBatteryLimit = true;
                 await ApplyBatteryLimitAsync(profile.BatteryLimit == 1, persistPreference: false);
+            }
 
             if (profile.LockWinKey >= 0)
             {
+                snap.TouchWinKey = true;
                 bool lockKeys = profile.LockWinKey == 1;
                 _changingHardwareToggle = true;
                 try
@@ -153,6 +213,7 @@ namespace PredatorControlApp
 
             if (profile.LcdOverdrive >= 0 && _wmi.Capabilities.SupportsLcdOverdrive)
             {
+                snap.TouchLcdOverdrive = true;
                 bool enableLcd = profile.LcdOverdrive == 1;
                 _changingHardwareToggle = true;
                 try { if (_switchLcdOverdrive != null) _switchLcdOverdrive.Checked = enableLcd; }
@@ -160,29 +221,62 @@ namespace PredatorControlApp
                 _ = Task.Run(() => { try { _wmi.SetLcdOverdrive(enableLcd); } catch { } });
             }
 
-            await Task.Delay(500);
-            if (IsDisposed) return;
-
             if (_wmi.Keyboard.SupportsRgb && _rgbModeValues.Contains(profile.RgbMode))
             {
-                int mode = Math.Clamp(profile.RgbMode, 0, 8);
-                int brightVal = profile.RgbBrightness >= 0 ? Math.Clamp(profile.RgbBrightness, 0, 100) : _brightnessSlider.Value;
-                int speedVal = profile.RgbSpeed >= 0 ? Math.Clamp(profile.RgbSpeed, 1, 100) : _speedSlider.Value;
-                byte bright = (byte)brightVal;
-                byte speed = profile.RgbSpeed >= 0 ? (byte)Math.Clamp(Math.Round(speedVal * 9.0 / 100.0), 1, 9) : GetMappedSpeed();
-                byte r = profile.RgbR >= 0 ? (byte)Math.Clamp(profile.RgbR, 0, 255) : _wmi.LastR;
-                byte g = profile.RgbG >= 0 ? (byte)Math.Clamp(profile.RgbG, 0, 255) : _wmi.LastG;
-                byte b = profile.RgbB >= 0 ? (byte)Math.Clamp(profile.RgbB, 0, 255) : _wmi.LastB;
+                await Task.Delay(500);
+                if (IsDisposed) return;
 
-                await Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0));
+                snap.TouchRgb = true;
+                int mode = Math.Clamp(profile.RgbMode, 0, 8);
+                int brightVal = profile.RgbBrightness >= 0
+                    ? Math.Clamp(profile.RgbBrightness, _brightnessSlider.Minimum, _brightnessSlider.Maximum)
+                    : _brightnessSlider.Value;
+                int speedVal = profile.RgbSpeed >= 0
+                    ? Math.Clamp(profile.RgbSpeed, _speedSlider.Minimum, _speedSlider.Maximum)
+                    : _speedSlider.Value;
+                byte bright = (byte)Math.Clamp(brightVal, 0, 100);
+                byte speed = profile.RgbSpeed >= 0
+                    ? (byte)Math.Clamp(Math.Round(speedVal * 9.0 / 100.0), 1, 9)
+                    : GetMappedSpeed();
+
+                var zoneProfileColors = mode == 0 && !string.IsNullOrWhiteSpace(profile.RgbProfileName)
+                    ? ResolveGameRgbProfileColors(profile, RgbProfileManager.LoadProfiles())
+                    : null;
+
+                if (zoneProfileColors != null)
+                {
+                    var keyboardUi = KeyboardControlProjection.From(_wmi.Capabilities);
+                    for (int i = 0; i < Math.Min(_currentZoneColors.Length, zoneProfileColors.Length); i++)
+                    {
+                        _currentZoneColors[i] = zoneProfileColors[i];
+                        if (_btnZones[i] != null) _btnZones[i].ColorIndicator = zoneProfileColors[i];
+                    }
+                    if (_btnAllZones != null) _btnAllZones.ColorIndicator = _currentZoneColors[0];
+                    var zoneColors = _currentZoneColors.Take(Math.Max(1, keyboardUi.ZoneCount)).ToArray();
+                    await Task.Run(() => _wmi.Set4ZoneColors(zoneColors, 0, bright, speed));
+                }
+                else
+                {
+                    byte r = profile.RgbR >= 0 ? (byte)Math.Clamp(profile.RgbR, 0, 255) : _wmi.LastR;
+                    byte g = profile.RgbG >= 0 ? (byte)Math.Clamp(profile.RgbG, 0, 255) : _wmi.LastG;
+                    byte b = profile.RgbB >= 0 ? (byte)Math.Clamp(profile.RgbB, 0, 255) : _wmi.LastB;
+                    await Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0));
+                }
+
                 if (IsDisposed) return;
                 if (SelectedRgbMode != mode)
                     SelectRgbMode(mode);
-                _brightnessSlider.Value = brightVal;
-                _speedSlider.Value = speedVal;
+                _brightnessSlider.Value = Math.Clamp(brightVal, _brightnessSlider.Minimum, _brightnessSlider.Maximum);
+                _speedSlider.Value = Math.Clamp(speedVal, _speedSlider.Minimum, _speedSlider.Maximum);
                 CheckRgbTrayFromMode(mode);
                 UpdateRgbControlsState(mode);
             }
+        }
+
+        private void OnGameSyncProfilesChanged()
+        {
+            if (_isClosing || IsDisposed) return;
+            SafeInvoke(() => _jelli?.PublishState());
         }
 
         private void OnGameExited(DashboardSnapshot snap)
@@ -199,7 +293,7 @@ namespace PredatorControlApp
             try
             {
                 if (_isClosing || IsDisposed) return;
-                _lblGameSyncStatus.Text = "Active \u2014 Monitoring";
+                _lblGameSyncStatus.Text = _gameSync.IsEnabled ? "Active \u2014 Monitoring" : "Disabled";
                 _isGameSyncOverriding = true;
                 await RestoreSnapshot(snap);
             }
@@ -207,53 +301,67 @@ namespace PredatorControlApp
             finally
             {
                 _isGameSyncOverriding = false;
-                if (!IsDisposed && !_isClosing) ApplyCapabilityUi();
+                if (!IsDisposed && !_isClosing)
+                {
+                    ApplyCapabilityUi();
+                    _jelli?.PublishState();
+                }
                 _gameSyncTransitionLock.Release();
             }
         }
 
         private async Task RestoreSnapshot(DashboardSnapshot snap)
         {
-            if (_wmi.Capabilities.PowerModes.Any(m => m.Value == snap.PowerMode))
-                ApplyPowerMode(snap.PowerMode, PowerByteToBtn(snap.PowerMode), persistPreference: false);
-
-            if (snap.FanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanManual))
+            if (snap.TouchPower && snap.PowerMode != GameProfile.DontChangeMode)
             {
-                if (snap.FanCurveWasEnabled)
+                bool isOnAc = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
+                if (_wmi.Capabilities.AllowsPower(snap.PowerMode, isOnAc))
+                    ApplyPowerMode(snap.PowerMode, PowerByteToBtn(snap.PowerMode), persistPreference: false);
+                else if (_wmi.Capabilities.AllowsPower(0x01, isOnAc))
+                    ApplyPowerMode(0x01, PowerByteToBtn(0x01), persistPreference: false);
+            }
+
+            if (snap.TouchFan && snap.FanMode != GameProfile.DontChangeMode)
+            {
+                if (snap.FanMode == 0x03 && _wmi.Capabilities.CanWrite(HardwareFeature.FanManual))
                 {
-                    _fanCurveEnabled = true;
-                    HighlightBtn(_btnFanCurve, ref _activeCustomSubBtn);
-                    _cpuFanSlider.Enabled = false;
-                    _gpuFanSlider.Enabled = false;
-                    ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false);
+                    if (snap.FanCurveWasEnabled)
+                    {
+                        _fanCurveEnabled = true;
+                        HighlightBtn(_btnFanCurve, ref _activeCustomSubBtn);
+                        _cpuFanSlider.Enabled = false;
+                        _gpuFanSlider.Enabled = false;
+                        ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false);
+                    }
+                    else
+                    {
+                        _fanCurveEnabled = false;
+                        HighlightBtn(_btnFixedSpeed, ref _activeCustomSubBtn);
+                        _cpuFanSlider.Enabled = true;
+                        _gpuFanSlider.Enabled = true;
+                        int cpuSpeed = Math.Clamp(snap.CpuFanSpeed, _cpuFanSlider.Minimum, _cpuFanSlider.Maximum);
+                        int gpuSpeed = Math.Clamp(snap.GpuFanSpeed, _gpuFanSlider.Minimum, _gpuFanSlider.Maximum);
+                        _cpuFanSlider.Value = cpuSpeed;
+                        _gpuFanSlider.Value = gpuSpeed;
+                        _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
+                        _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
+                        ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false,
+                            afterBehavior: () => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+                    }
                 }
                 else
                 {
-                    _fanCurveEnabled = false;
-                    HighlightBtn(_btnFixedSpeed, ref _activeCustomSubBtn);
-                    _cpuFanSlider.Enabled = true;
-                    _gpuFanSlider.Enabled = true;
-                    int cpuSpeed = Math.Clamp(snap.CpuFanSpeed, _cpuFanSlider.Minimum, _cpuFanSlider.Maximum);
-                    int gpuSpeed = Math.Clamp(snap.GpuFanSpeed, _gpuFanSlider.Minimum, _gpuFanSlider.Maximum);
-                    _cpuFanSlider.Value = cpuSpeed;
-                    _gpuFanSlider.Value = gpuSpeed;
-                    _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
-                    _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
-                    ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false,
-                        afterBehavior: () => _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed));
+                    ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false);
                 }
             }
-            else
-            {
-                ApplyFanMode(snap.FanMode, FanByteToBtn(snap.FanMode), persistPreference: false);
-            }
 
-            if (snap.RefreshRate > 0)
+            if (snap.TouchRefreshRate && snap.RefreshRate > 0)
                 ApplyDisplayMode(snap.RefreshRate, (snap.RefreshRate <= 60 || _btnMaxHz == null) ? _btn60Hz : _btnMaxHz, persistPreference: false);
 
-            await ApplyBatteryLimitAsync(snap.BatteryLimit == 1, persistPreference: false);
+            if (snap.TouchBatteryLimit && snap.BatteryLimit >= 0)
+                await ApplyBatteryLimitAsync(snap.BatteryLimit == 1, persistPreference: false);
 
-            if (_switchWinKeyLock != null)
+            if (snap.TouchWinKey && _switchWinKeyLock != null)
             {
                 _changingHardwareToggle = true;
                 try
@@ -267,7 +375,7 @@ namespace PredatorControlApp
                     _ = Task.Run(() => { try { _wmi.SetWinKeyLock(snap.WasWinKeyLocked); } catch { } });
             }
 
-            if (_switchLcdOverdrive != null && _wmi.Capabilities.SupportsLcdOverdrive)
+            if (snap.TouchLcdOverdrive && _switchLcdOverdrive != null && _wmi.Capabilities.SupportsLcdOverdrive)
             {
                 _changingHardwareToggle = true;
                 try { _switchLcdOverdrive.Checked = snap.WasLcdOverdriveEnabled; }
@@ -275,27 +383,37 @@ namespace PredatorControlApp
                 _ = Task.Run(() => { try { _wmi.SetLcdOverdrive(snap.WasLcdOverdriveEnabled); } catch { } });
             }
 
+            if (!snap.TouchRgb || !_wmi.Keyboard.SupportsRgb || !_rgbModeValues.Contains(snap.RgbMode)) return;
+
             await Task.Delay(500);
             if (IsDisposed) return;
 
-            var keyboardUi = KeyboardControlProjection.From(_wmi.Capabilities);
-            if (!_wmi.Keyboard.SupportsRgb || !_rgbModeValues.Contains(snap.RgbMode)) return;
+            var keyboardUiRestore = KeyboardControlProjection.From(_wmi.Capabilities);
             int rgbMode = Math.Clamp(snap.RgbMode, 0, 8);
-            int bright = Math.Clamp(snap.RgbBrightness, 0, 100);
-            int speed = Math.Clamp(snap.RgbSpeed, 1, 100);
+            int bright = Math.Clamp(snap.RgbBrightness, _brightnessSlider.Minimum, _brightnessSlider.Maximum);
+            int speed = Math.Clamp(snap.RgbSpeed, _speedSlider.Minimum, _speedSlider.Maximum);
             byte mappedSpeed = (byte)Math.Clamp(Math.Round(speed * 9.0 / 100.0), 1, 9);
 
             if (rgbMode == 0)
             {
-                var zoneColors = _currentZoneColors.Take(keyboardUi.ZoneCount).ToArray();
-                await Task.Run(() => _wmi.Set4ZoneColors(zoneColors, 0, (byte)bright, mappedSpeed));
+                if (snap.ZoneColors != null && snap.ZoneColors.Length >= 4)
+                {
+                    for (int i = 0; i < Math.Min(_currentZoneColors.Length, snap.ZoneColors.Length); i++)
+                    {
+                        _currentZoneColors[i] = snap.ZoneColors[i];
+                        if (_btnZones[i] != null) _btnZones[i].ColorIndicator = snap.ZoneColors[i];
+                    }
+                    if (_btnAllZones != null) _btnAllZones.ColorIndicator = _currentZoneColors[0];
+                }
+                var zoneColors = _currentZoneColors.Take(Math.Max(1, keyboardUiRestore.ZoneCount)).ToArray();
+                await Task.Run(() => _wmi.Set4ZoneColors(zoneColors, 0, (byte)Math.Clamp(bright, 0, 100), mappedSpeed));
             }
             else
             {
                 byte r = (byte)Math.Clamp(snap.RgbR, 0, 255);
                 byte g = (byte)Math.Clamp(snap.RgbG, 0, 255);
                 byte b = (byte)Math.Clamp(snap.RgbB, 0, 255);
-                await Task.Run(() => _wmi.SetRgbMode(rgbMode, r, g, b, (byte)bright, mappedSpeed, 0));
+                await Task.Run(() => _wmi.SetRgbMode(rgbMode, r, g, b, (byte)Math.Clamp(bright, 0, 100), mappedSpeed, 0));
             }
             if (IsDisposed) return;
             if (SelectedRgbMode != rgbMode)

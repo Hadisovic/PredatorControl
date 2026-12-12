@@ -679,6 +679,7 @@ Wave4ParityAndGapChecks.Run(Check);
 Wave5OemServicesTests.Run(Check);
 Wave5WmiHwTests.Run(Check);
 Wave5Form1Tests.Run(Check);
+Wave6GameSyncTests.Run(Check);
 
 Console.WriteLine($"{passed} compatibility checks passed. All identities, services, sensors and command outcomes were synthetic. No hardware accessed.");
 

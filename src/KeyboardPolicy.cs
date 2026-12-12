@@ -60,6 +60,7 @@ internal interface IKeyboardFirmware
 {
     bool TryRead(out uint configuration);
     bool TryWrite(uint configuration);
+    bool TryWrite(uint configuration, bool writePower, bool writeTimeout) => TryWrite(configuration);
 }
 
 internal sealed record KeyboardPreferences(bool? Enabled, bool? IdleTimeout)
@@ -97,7 +98,7 @@ internal sealed class KeyboardController(KeyboardCapabilities capabilities, IKey
             if (!firmware.TryRead(out uint current))
                 return Finish(new("failed", "A readable OEM keyboard configuration is unavailable. No command was sent; firmware state was preserved."));
             uint desired = Merge(current, enabled, timeout);
-            if (!firmware.TryWrite(desired)) return Finish(new("failed", "The OEM keyboard command failed. The setting was not saved."));
+            if (!firmware.TryWrite(desired, enabled.HasValue, timeout.HasValue)) return Finish(new("failed", "The OEM keyboard command failed. The setting was not saved."));
             if (!firmware.TryRead(out uint actual) || (actual & 0xFFFFU) != (desired & 0xFFFFU))
             {
                 State = State with { Status = "Command sent, but hardware confirmation is unavailable. The setting was not saved." };

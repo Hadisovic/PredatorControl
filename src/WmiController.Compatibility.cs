@@ -7,18 +7,19 @@ public partial class WmiController
     private readonly IHardwareTestIo? _testIo;
     private readonly bool _readOnly;
     private readonly IEnumerable<DeviceProfile>? _testProfiles;
-    public WmiController() { }
-    public WmiController(bool readOnly) { _readOnly = readOnly; }
+    public WmiController() { _writeGate = new(() => Capabilities, ServiceStillMatches); }
+    public WmiController(bool readOnly) { _readOnly = readOnly; _writeGate = new(() => Capabilities, ServiceStillMatches); }
     internal WmiController(HardwareDiscovery discovery, IHardwareTestIo io, IEnumerable<DeviceProfile>? profiles = null, bool readOnly = false)
     {
         _testIo = io;
         _readOnly = readOnly;
         _testProfiles = profiles;
         _discovery = discovery;
+        _writeGate = new(() => Capabilities, ServiceStillMatches);
         _cachedCapabilities = DeviceProfileResolver.Resolve(discovery, profiles);
     }
     private bool IsOnAc => _testIo?.IsOnAc ?? SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
-    private HardwareWriteGate? _writeGate;
+    private readonly HardwareWriteGate _writeGate;
     private HardwareDiscovery? _discovery;
     private long _compatibilityRevision;
     private int _compatibilityStale;
@@ -29,7 +30,7 @@ public partial class WmiController
     private int? _latestCpuThermalSample;
     private int? _latestGpuThermalSample;
     private long _latestThermalSampleTick;
-    private HardwareWriteGate WriteGate => _writeGate ??= new(() => Capabilities, ServiceStillMatches);
+    private HardwareWriteGate WriteGate => _writeGate;
     private bool ServiceStillMatches(string name)
     {
         var expected = Capabilities.Services.GetValueOrDefault(name);
@@ -111,6 +112,7 @@ public partial class WmiController
     public void InvalidateCompatibility()
     {
         Interlocked.Exchange(ref _compatibilityStale, 1);
+        lock (HardwareWriteGate.CommandLock) _keyboardControl = null;
         CompatibilityChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -182,20 +184,72 @@ public partial class WmiController
             return false;
 
         int floor = FanCurveSafety.FloorSpeed(cpuTemp, gpuTemp);
-        int cpu = Math.Max(Math.Max(requestedCpu, 10), floor);
-        int gpu = Math.Max(Math.Max(requestedGpu, 10), floor);
-        cpu = Math.Max(cpu, cpuFan.Minimum);
-        gpu = Math.Max(gpu, gpuFan.Minimum);
+        int cpuFloor = Math.Min(floor, cpuFan.Maximum);
+        int gpuFloor = Math.Min(floor, gpuFan.Maximum);
+        int cpu = Math.Max(Math.Max(requestedCpu, Math.Max(10, cpuFan.Minimum)), cpuFloor);
+        int gpu = Math.Max(Math.Max(requestedGpu, Math.Max(10, gpuFan.Minimum)), gpuFloor);
         if (cpu > cpuFan.Maximum || gpu > gpuFan.Maximum) return false;
         cpuSpeed = (byte)cpu;
         gpuSpeed = (byte)gpu;
         return true;
     }
 
+    private bool TryPrepareWmiFanSpeeds(int requestedCpu, int requestedGpu, out byte cpuSpeed, out byte gpuSpeed)
+    {
+        cpuSpeed = gpuSpeed = 0;
+        if (requestedCpu is < 10 or > 100 || requestedGpu is < 10 or > 100) return false;
+        int? cpuTemp, gpuTemp;
+        long sampleTick;
+        lock (_probeLock)
+        {
+            cpuTemp = _latestCpuThermalSample;
+            gpuTemp = _latestGpuThermalSample;
+            sampleTick = _latestThermalSampleTick;
+        }
+        // Enforce thermal safety in production and whenever telemetry has been observed in tests.
+        if (_testIo == null || sampleTick != 0)
+        {
+            if (FanCurveSafety.MustRecover(cpuTemp, gpuTemp, Environment.TickCount64 - sampleTick))
+                return false;
+            int floor = FanCurveSafety.FloorSpeed(cpuTemp, gpuTemp);
+            cpuSpeed = (byte)Math.Clamp(Math.Max(requestedCpu, floor), 10, 100);
+            gpuSpeed = (byte)Math.Clamp(Math.Max(requestedGpu, floor), 10, 100);
+            return true;
+        }
+        cpuSpeed = (byte)requestedCpu;
+        gpuSpeed = (byte)requestedGpu;
+        return true;
+    }
+
+    private bool TryPrepareAuxFanSpeed(int requestedSpeed, int minSpeed, int maxSpeed, out byte auxSpeed)
+    {
+        auxSpeed = 0;
+        int effectiveMin = Math.Max(10, minSpeed);
+        if (requestedSpeed < effectiveMin || requestedSpeed > maxSpeed) return false;
+        int? cpuTemp, gpuTemp;
+        long sampleTick;
+        lock (_probeLock)
+        {
+            cpuTemp = _latestCpuThermalSample;
+            gpuTemp = _latestGpuThermalSample;
+            sampleTick = _latestThermalSampleTick;
+        }
+        if (_testIo == null || sampleTick != 0)
+        {
+            if (FanCurveSafety.MustRecover(cpuTemp, gpuTemp, Environment.TickCount64 - sampleTick))
+                return false;
+            int floor = Math.Min(FanCurveSafety.FloorSpeed(cpuTemp, gpuTemp), maxSpeed);
+            auxSpeed = (byte)Math.Clamp(Math.Max(requestedSpeed, floor), effectiveMin, maxSpeed);
+            return true;
+        }
+        auxSpeed = (byte)requestedSpeed;
+        return true;
+    }
+
     private HardwareCapabilities ProbeCapabilities(DeviceIdentity? identityOverride = null)
     {
         var methods = new HashSet<string>(StringComparer.Ordinal);
-        var obj = GetWmiObject();
+        var obj = GetWmiObject(allowRebuild: true);
         if (obj != null)
         {
             try
@@ -233,44 +287,64 @@ public partial class WmiController
             ? NitroSense3Protocol.OperationModeState(NitroSense3Protocol.Exchange(NitroSense3Protocol.CmdWmiGetGamingMiscSetting, NitroSense3Protocol.MiscSubfunctionOperationMode, false).GetAwaiter().GetResult()) : null;
         bool? batteryBoost = nitroOpModeModel && methods.Contains("GetGamingSysInfo")
             ? NitroSense3Protocol.BatteryBoostReady(ReadGamingSystemInfo(0x0002)) : null;
-        bool predatorCatalogModel = identity.IsAcer && DynamicDeviceProfileCatalog.TryGetModel(identity.NormalizedModel) is { MachineType: 0 };
+        bool predatorCatalogModel = identity.IsAcer && identity.ChassisFamily == AcerChassisFamily.Predator &&
+            DynamicDeviceProfileCatalog.TryGetModel(identity.NormalizedModel) is { MachineType: 0, SystemFanCount: 0 } predCat &&
+            predCat.SourcePackage.StartsWith("PredatorSense", StringComparison.OrdinalIgnoreCase);
         var predatorModes = predatorCatalogModel && methods.Contains("GetGamingMiscSetting") && methods.Contains("SetGamingMiscSetting")
             ? ParsePredatorOperationModeCapabilities(ReadGamingMiscSetting(MiscSubfunctionOperationModeCap)) : Array.Empty<PowerMode>();
         byte? predatorDirectMode = predatorCatalogModel && methods.Contains("GetGamingMiscSetting") && methods.Contains("SetGamingMiscSetting")
-            ? ParsePredatorOperationMode(ReadGamingMiscSetting(NitroSense3Protocol.MiscSubfunctionOperationMode)) ?? (predatorModes.Count > 0 ? (byte)1 : null) : null;
+            ? ParsePredatorOperationMode(ReadGamingMiscSetting(NitroSense3Protocol.MiscSubfunctionOperationMode)) : null;
         if (predatorModes.Count > 0 && predatorDirectMode.HasValue && !predatorModes.Any(m => m.Value == predatorDirectMode.Value))
             predatorModes = Array.Empty<PowerMode>();
         services["PSSvc"] = services["PSSvc"] with { InterfaceWorking = coolBoost.HasValue || pipeOpMode.HasValue };
         if (coolBoost.HasValue) _coolBoost = coolBoost.Value;
         if (directCoolBoost.HasValue) _coolBoost = directCoolBoost.Value;
         int mux = 0;
+        bool aasMuxQueried = false;
+        bool aasShortCircuited = false;
         if (identity.IsAcer && services["AASSvc"] is { Running: true, Trusted: true })
         {
             try { mux = AcerAgentClient.GetGpuModeCapabilityAsync().GetAwaiter().GetResult(); } catch { }
-            services["AASSvc"] = services["AASSvc"] with { InterfaceWorking = mux > 0 };
+            aasMuxQueried = AcerAgentClient.LastReadFailure == null;
+            if (mux == 0 && AcerAgentClient.LastReadFailure != null) aasShortCircuited = true;
+            services["AASSvc"] = services["AASSvc"] with { InterfaceWorking = mux > 0 || aasMuxQueried };
         }
-        if (mux == 0 && identity.IsAcerGaming &&
+        bool? wmiMuxReadable = null;
+        if (!aasMuxQueried && identity.IsAcerGaming &&
             methods.Contains("SetGamingMiscSetting") && methods.Contains("GetGamingMiscSetting") &&
             identity.GpuNames.Any(g => g.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)))
         {
-            mux = 7;
+            ulong? wmiMux = ReadGamingMiscSetting(0x02);
+            wmiMuxReadable = wmiMux.HasValue && (wmiMux.Value & 0xFF) == 0 && ((wmiMux.Value >> 8) & 0xFF) is >= 1 and <= 3;
+            if (wmiMuxReadable == true) mux = 7;
         }
         var protocols = new List<ProtocolEvidence>();
         OemKeyboardInfo? detectedKeyboard = null;
-        if (identity.IsAcer && VerifiedAcerProtocol.ReviewedService(services["AASSvc"]))
+        if (identity.IsAcer && VerifiedAcerProtocol.ReviewedService(services["AASSvc"]) && !aasShortCircuited)
         {
-            detectedKeyboard = VerifiedAcerProtocol.ParseKeyboard(AcerAgentClient.QueryCapabilityAsync("SUPPORT_KEYBOARD_INFO").GetAwaiter().GetResult());
-            var modes = VerifiedAcerProtocol.ParseModes(AcerAgentClient.QueryCapabilityAsync("SUPPORT_OPERATING_MODE_CAPABILITY").GetAwaiter().GetResult());
-            byte? current = VerifiedAcerProtocol.ParseCurrentMode(AcerAgentClient.GetDeviceDataAsync("OPERATING_MODE").GetAwaiter().GetResult());
-            if (!current.HasValue || !modes.Any(m => m.Value == current)) modes = [];
-            var fans = VerifiedAcerProtocol.ParseFans(AcerAgentClient.QueryCapabilityAsync("SUPPORT_FAN_CONTROL").GetAwaiter().GetResult());
-            if (!VerifiedAcerProtocol.ParseFanState(AcerAgentClient.GetDeviceDataAsync("FAN_CONTROL").GetAwaiter().GetResult(), fans).HasValue) fans = [];
-            bool? boostReady = VerifiedAcerProtocol.ParseStatus(AcerAgentClient.GetDeviceDataAsync("BATTERY_BOOST").GetAwaiter().GetResult(), "BATTERY_BOOST");
-            bool? adaptorReady = VerifiedAcerProtocol.ParseStatus(AcerAgentClient.GetDeviceDataAsync("ADAPTOR_STATUS").GetAwaiter().GetResult(), "ADAPTOR_STATUS") ?? IsOnAc;
-            if (modes.Count > 0 || fans.Count > 0)
+            string? ProbeAgent(Func<Task<string?>> call)
             {
-                services["AASSvc"] = services["AASSvc"] with { InterfaceWorking = true };
-                protocols.Add(new(VerifiedAcerProtocol.Family, "AASSvc", services["AASSvc"].ProtocolBinarySha256!, modes, current, fans, boostReady, adaptorReady));
+                if (aasShortCircuited) return null;
+                string? reply = call().GetAwaiter().GetResult();
+                if (reply == null && AcerAgentClient.LastReadFailure != null) aasShortCircuited = true;
+                return reply;
+            }
+            string? kbJson = ProbeAgent(() => AcerAgentClient.QueryCapabilityAsync("SUPPORT_KEYBOARD_INFO"));
+            if (!aasShortCircuited)
+            {
+                detectedKeyboard = VerifiedAcerProtocol.ParseKeyboard(kbJson);
+                var modes = VerifiedAcerProtocol.ParseModes(ProbeAgent(() => AcerAgentClient.QueryCapabilityAsync("SUPPORT_OPERATING_MODE_CAPABILITY")));
+                byte? current = VerifiedAcerProtocol.ParseCurrentMode(ProbeAgent(() => AcerAgentClient.GetDeviceDataAsync("OPERATING_MODE")));
+                if (!current.HasValue || !modes.Any(m => m.Value == current)) modes = [];
+                var fans = VerifiedAcerProtocol.ParseFans(ProbeAgent(() => AcerAgentClient.QueryCapabilityAsync("SUPPORT_FAN_CONTROL")));
+                if (!VerifiedAcerProtocol.ParseFanState(ProbeAgent(() => AcerAgentClient.GetDeviceDataAsync("FAN_CONTROL")), fans).HasValue) fans = [];
+                bool? boostReady = VerifiedAcerProtocol.ParseStatus(ProbeAgent(() => AcerAgentClient.GetDeviceDataAsync("BATTERY_BOOST")), "BATTERY_BOOST");
+                bool? adaptorReady = VerifiedAcerProtocol.ParseStatus(ProbeAgent(() => AcerAgentClient.GetDeviceDataAsync("ADAPTOR_STATUS")), "ADAPTOR_STATUS") ?? IsOnAc;
+                if (modes.Count > 0 || fans.Count > 0)
+                {
+                    services["AASSvc"] = services["AASSvc"] with { InterfaceWorking = true };
+                    protocols.Add(new(VerifiedAcerProtocol.Family, "AASSvc", services["AASSvc"].ProtocolBinarySha256!, modes, current, fans, boostReady, adaptorReady));
+                }
             }
         }
         var warnings = new List<string>();
@@ -298,7 +372,7 @@ public partial class WmiController
             PredatorOperationMode = predatorDirectMode,
             PredatorDirectOperationModeReadable = predatorDirectMode.HasValue,
             PredatorOperationModes = predatorModes,
-            Services = services, GpuModeMask = mux, Protocols = protocols, DetectedKeyboard = detectedKeyboard,
+            Services = services, GpuModeMask = mux, WmiMuxReadable = wmiMuxReadable, Protocols = protocols, DetectedKeyboard = detectedKeyboard,
             SmbiosType172Version = smbios172.Version,
             SmbiosType172Features = smbios172.Features,
             WindowsDynamicLightingEnabled = WindowsDynamicLightingDetector.IsEnabled(),

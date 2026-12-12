@@ -90,8 +90,8 @@ internal static class Phn18LightingAndCapabilityChecks
             ulong storedBehavior = 0;
             io.ReadWmiHandler = (method, _) => method switch
             {
-                "GetGamingLEDColor" => (true, storedColor),
-                "GetGamingLEDBehavior" => (true, storedBehavior),
+                "GetGamingLEDColor" => (true, io.Writes.Any(w => w.Item1 == "SetGamingLEDColor") ? io.Writes.Last(w => w.Item1 == "SetGamingLEDColor").Item2 : storedColor),
+                "GetGamingLEDBehavior" => (true, io.Writes.Any(w => w.Item1 == "SetGamingLEDBehavior") ? io.Writes.Last(w => w.Item1 == "SetGamingLEDBehavior").Item2 : storedBehavior),
                 _ => (false, 0UL)
             };
 

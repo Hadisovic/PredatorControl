@@ -246,6 +246,7 @@ public sealed record HardwareDiscovery
     public bool PredatorDirectOperationModeReadable { get; init; }
     public IReadOnlyList<PowerMode> PredatorOperationModes { get; init; } = Array.Empty<PowerMode>();
     public int GpuModeMask { get; init; }
+    public bool? WmiMuxReadable { get; init; }
     public string WmiClass { get; init; } = "";
     public IReadOnlyList<ProtocolEvidence> Protocols { get; init; } = Array.Empty<ProtocolEvidence>();
     public OemKeyboardInfo? DetectedKeyboard { get; init; }
@@ -282,6 +283,7 @@ public record HardwareCapabilities
     public IReadOnlyDictionary<string, ServiceEvidence> Services { get; init; } = new Dictionary<string, ServiceEvidence>();
     public IReadOnlyDictionary<string, TelemetryChannelEvidence> TelemetryChannels { get; init; } = new Dictionary<string, TelemetryChannelEvidence>();
     public int GpuModeMask { get; init; }
+    public bool? WmiMuxReadable { get; init; }
     public int? PendingGpuMode { get; init; }
     public bool GpuMuxRebootRequired { get; init; }
     public bool? BatteryLimitEnabled { get; init; }
@@ -424,6 +426,10 @@ public static class DeviceProfileResolver
                 (0, false) => new(KeyboardKind.Binary, $"Dynamic {oemEntry.Model} single-color profile", "#ff394b"),
                 _ => new(KeyboardKind.Unknown, "Unverified keyboard configuration")
             };
+            bool isPredatorLaptopCatalog = oemEntry.MachineType == 0 &&
+                d.Identity.ChassisFamily == AcerChassisFamily.Predator &&
+                oemEntry.SystemFanCount == 0 &&
+                oemEntry.SourcePackage.StartsWith("PredatorSense", StringComparison.OrdinalIgnoreCase);
             if (oemEntry.MachineType == 2)
             {
                 var bindings = oemKeyboard.SupportsRgb
@@ -434,7 +440,7 @@ public static class DeviceProfileResolver
                     bindings, NitroPowerProfileCoordinator.OperationModes,
                     oemKeyboard, new Dictionary<string, ulong>());
             }
-            else if (oemEntry.MachineType == 0 && d.PredatorDirectOperationModeReadable && d.Methods.Contains("SetGamingMiscSetting") && d.Methods.Contains("GetGamingMiscSetting"))
+            else if (isPredatorLaptopCatalog && d.PredatorDirectOperationModeReadable && d.Methods.Contains("SetGamingMiscSetting") && d.Methods.Contains("GetGamingMiscSetting"))
             {
                 var modes = d.PredatorOperationModes is { Count: > 0 } ? d.PredatorOperationModes : DynamicDeviceProfileCatalog.PredatorStandardModes;
                 p = new DeviceProfile($"predator-{oemEntry.Model.ToLowerInvariant()}-dynamic", oemEntry.Model,
@@ -443,7 +449,7 @@ public static class DeviceProfileResolver
                     modes,
                     oemKeyboard, LegacySensors);
             }
-            else if (oemEntry.MachineType == 0 && d.Methods.Contains("SetGamingKBBacklight") && d.Methods.Contains("SetGamingRgbKb"))
+            else if (isPredatorLaptopCatalog && d.Methods.Contains("SetGamingKBBacklight") && d.Methods.Contains("SetGamingRgbKb"))
             {
                 p = new DeviceProfile($"predator-{oemEntry.Model.ToLowerInvariant()}-dynamic", oemEntry.Model,
                     $"Dynamic OEM catalog profile ({oemEntry.SourcePackage}, Predator WMI fan/RGB/misc bindings).",
@@ -453,7 +459,9 @@ public static class DeviceProfileResolver
             }
         }
         if (p != null && p.PowerModes.Count == 0 && d.PredatorDirectOperationModeReadable && d.Methods.Contains("SetGamingMiscSetting") && d.Methods.Contains("GetGamingMiscSetting") &&
-            DynamicDeviceProfileCatalog.TryGetModel(d.Identity.NormalizedModel) is { MachineType: 0 })
+            d.Identity.ChassisFamily == AcerChassisFamily.Predator &&
+            DynamicDeviceProfileCatalog.TryGetModel(d.Identity.NormalizedModel) is { MachineType: 0, SystemFanCount: 0 } predCat &&
+            predCat.SourcePackage.StartsWith("PredatorSense", StringComparison.OrdinalIgnoreCase))
         {
             var modes = d.PredatorOperationModes is { Count: > 0 } ? d.PredatorOperationModes : DynamicDeviceProfileCatalog.PredatorStandardModes;
             p = p with
@@ -506,9 +514,11 @@ public static class DeviceProfileResolver
             results[b.Feature] = new(method && service ? CapabilityStatus.Supported : CapabilityStatus.Unavailable,
                 b.Backend, method && service || b.Backend == "windows-power-plan" ? evidence : "Required method or trusted, operational OEM service is unavailable.", b.Service, true, b.CanVerify);
         }
-        bool hasWmiMux = d.Identity.IsAcerGaming &&
+        bool aasOperational = d.Services.TryGetValue("AASSvc", out var aasSvc) && aasSvc is { Exists: true, Running: true, Trusted: true, InterfaceWorking: true };
+        bool hasWmiMux = !aasOperational && (d.WmiMuxReadable ?? (d.Identity.IsAcerGaming &&
             d.Methods.Contains("SetGamingMiscSetting") && d.Methods.Contains("GetGamingMiscSetting") &&
-            d.Identity.GpuNames.Any(g => g.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase));
+            d.Identity.GpuNames.Any(g => g.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)) &&
+            DynamicDeviceProfileCatalog.TryGetModel(d.Identity.NormalizedModel) != null));
         int effectiveMuxMask = d.GpuModeMask is > 0 and <= 7 ? d.GpuModeMask : (hasWmiMux ? 7 : 0);
         if (d.Identity.IsAcer)
         {
@@ -586,10 +596,10 @@ public static class DeviceProfileResolver
                 results[HardwareFeature.ChassisLogo].Evidence);
         }
         bool modelSupportsLightbar = d.Identity.IsAcer && (d.LightbarSupportedByModel ?? catalogEntry?.SupportsLightbar ?? false);
-        if (modelSupportsLightbar && d.Methods.Contains("SetGamingKBBacklight") && d.Methods.Contains("SetGamingRgbKb"))
+        if (modelSupportsLightbar && d.Methods.Contains("SetGamingLED") && d.Methods.Contains("SetGamingKBBacklight") && d.Methods.Contains("SetGamingRgbKb"))
         {
             results[HardwareFeature.Lightbar] = new(CapabilityStatus.Supported, "acer-wmi-lightbar",
-                "Verified EC Rear Lightbar (0x10 / target=2) via SetGamingKBBacklight and SetGamingRgbKb.",
+                "Verified EC Rear Lightbar (0x10 / target=2) via SetGamingLED, SetGamingKBBacklight, and SetGamingRgbKb.",
                 Writable: true, CanVerify: false, Confidence: ConfidenceLevel.Medium);
         }
         else if (modelSupportsLightbar)
@@ -656,6 +666,8 @@ public static class DeviceProfileResolver
         if (keyboard.SupportsRgb && (keyboard.ZoneCount is < 1 or > 4 || keyboard.Effects is not { Count: > 0 } || keyboard.Effects.Any(e => e is < 0 or > 8) || !results[HardwareFeature.Rgb].CanWrite || !d.Methods.Contains("SetGamingRgbKb")))
         {
             results[HardwareFeature.Rgb] = new(CapabilityStatus.Unavailable, "acer-wmi-rgb", "Both lighting and zone interfaces are required by this RGB implementation.");
+            results[HardwareFeature.KeyboardPower] = new(CapabilityStatus.Unavailable, "none", results[HardwareFeature.Rgb].Evidence);
+            results[HardwareFeature.KeyboardTimeout] = new(CapabilityStatus.Unavailable, "none", results[HardwareFeature.Rgb].Evidence);
             keyboard = new(KeyboardKind.Unknown, results[HardwareFeature.Rgb].Evidence);
         }
         if (keyboard.Kind == KeyboardKind.Binary && !results[HardwareFeature.KeyboardPower].CanWrite)
@@ -663,7 +675,7 @@ public static class DeviceProfileResolver
         keyboard = keyboard with { Effects = keyboard.Effects == null ? null : Array.AsReadOnly(keyboard.Effects.ToArray()), IdleTimeoutSupported = results[HardwareFeature.KeyboardTimeout].CanWrite, DynamicLightingActive = d.WindowsDynamicLightingEnabled };
         AcerFeature flags = AcerFeature.None;
         foreach (var pair in new[] { (HardwareFeature.Rgb, AcerFeature.RgbLighting), (HardwareFeature.CoolBoost, AcerFeature.CoolBoost),
-            (HardwareFeature.BatteryLimit, AcerFeature.BatteryLimit), (HardwareFeature.GpuMux, AcerFeature.GpuMux),
+            (HardwareFeature.BatteryLimit, AcerFeature.BatteryLimit), (HardwareFeature.GpuMux, AcerFeature.GpuMux), (HardwareFeature.AuxFan, AcerFeature.AuxFan),
             (HardwareFeature.LcdOverdrive, AcerFeature.LcdOverdrive), (HardwareFeature.BootSound, AcerFeature.BootSound), (HardwareFeature.UsbCharging, AcerFeature.UsbCharging) })
             if (results[pair.Item1].CanWrite) flags |= pair.Item2;
         var sensors = (p?.Sensors ?? new Dictionary<string, ulong>()).ToDictionary(s => s.Key, s => s.Value);
@@ -708,16 +720,22 @@ public static class DeviceProfileResolver
                 "Firmware has not confirmed battery and adaptor readiness. Higher performance modes are unavailable.",
             _ => null
         };
+        foreach (var key in results.Keys.ToArray())
+        {
+            var ev = results[key];
+            var conf = ev.Confidence != ConfidenceLevel.None ? ev.Confidence :
+                ev.Status == CapabilityStatus.Supported ? (ev.CanVerify ? ConfidenceLevel.High : ConfidenceLevel.Medium) :
+                ev.Status == CapabilityStatus.Unsupported && !d.Identity.IsAcer ? ConfidenceLevel.High :
+                ConfidenceLevel.None;
+            if (conf != ev.Confidence)
+                results[key] = ev with { Confidence = conf };
+        }
         var resolutions = new ReadOnlyDictionary<HardwareFeature, CapabilityResolution>(
             results.ToDictionary(
                 kv => kv.Key,
                 kv =>
                 {
                     var ev = kv.Value;
-                    var conf = ev.Confidence != ConfidenceLevel.None ? ev.Confidence :
-                        ev.Status == CapabilityStatus.Supported ? (ev.CanVerify ? ConfidenceLevel.High : ConfidenceLevel.Medium) :
-                        ev.Status == CapabilityStatus.Unsupported && !d.Identity.IsAcer ? ConfidenceLevel.High :
-                        ConfidenceLevel.None;
                     string? restriction = ev.RestrictionCode ?? ev.Status switch
                     {
                         CapabilityStatus.TemporarilyUnavailable => ev.RequiredService != null ? "service-stopped" : "interface-unavailable",
@@ -725,8 +743,8 @@ public static class DeviceProfileResolver
                         _ => null
                     };
                     return new CapabilityResolution(
-                        kv.Key, ev.Status, conf, ev.Backend, ev.RequiredService, ev.CanWrite, ev.CanVerify, restriction,
-                        Array.AsReadOnly([new EvidenceRecord(ev.Backend, kv.Key.ToString(), ev.Evidence, conf)]));
+                        kv.Key, ev.Status, ev.Confidence, ev.Backend, ev.RequiredService, ev.CanWrite, ev.CanVerify, restriction,
+                        Array.AsReadOnly([new EvidenceRecord(ev.Backend, kv.Key.ToString(), ev.Evidence, ev.Confidence)]));
                 }));
         return new()
         {

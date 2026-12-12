@@ -46,7 +46,7 @@ Name: "{autoprograms}\{code:ProductTitle}"; Filename: "{app}\{code:ProductExe}";
 Name: "{autodesktop}\{code:ProductTitle}"; Filename: "{app}\{code:ProductExe}"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\{code:ProductExe}"; Description: "Launch {code:ProductTitle}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\{code:ProductExe}"; Description: "Launch {code:ProductTitle}"; Flags: postinstall nowait skipifsilent runascurrentuser
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"

@@ -65,6 +65,16 @@ var unknownIo = new FakeFirmware();
 var unknown = new KeyboardController(new(KeyboardKind.Unknown, "Unverified"), unknownIo);
 Check(unknown.Apply(true, true).Status == "failed" && unknownIo.Reads == 0 && unknownIo.Writes == 0,
     "unknown keyboards reject commands without touching firmware");
+Check(!unknown.RefreshIdleTimeout() && unknownIo.Reads == 0 && unknownIo.Writes == 0,
+    "unknown keyboards do not read firmware during RefreshIdleTimeout");
+
+var readIo = new FakeFirmware { Configuration = 0x1E00 };
+var rgbRead = new KeyboardController(new(KeyboardKind.Rgb, "Test RGB", IdleTimeoutSupported: true), readIo);
+Check(rgbRead.RefreshIdleTimeout() && rgbRead.State.IdleTimeout == true && rgbRead.State.Enabled == null && readIo.Writes == 0,
+    "RefreshIdleTimeout reads 0x1E00 as true without writing or guessing Enabled");
+readIo.Configuration = 0x0000;
+Check(rgbRead.RefreshIdleTimeout() && rgbRead.State.IdleTimeout == false && rgbRead.State.Enabled == null && readIo.Writes == 0,
+    "RefreshIdleTimeout reads 0x0000 as false without writing or guessing Enabled");
 Console.WriteLine($"{passed} keyboard regression checks passed. No hardware accessed.");
 
 sealed class FakeFirmware : IKeyboardFirmware

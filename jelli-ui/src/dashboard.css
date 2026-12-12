@@ -1,8 +1,10 @@
 .theme-teal, .theme-oled { --jelli-accent: #81e4dc; --jelli-accent-soft: #81e4dc20; }
 .unknown-toggle { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; font-size: 11px; padding: 6px 0; }
+.dashboard .unknown-toggle { font-size: 12px; padding: 7px 2px; gap: 12px; align-items: center; }
 .unknown-toggle > span { min-width: 0; }
-.dashboard .unknown-toggle .segments { flex: 0 0 86px; gap: 2px; margin: 0; padding: 2px; border: 1px solid #ffffff12; border-radius: 7px; background: #00000018; }
-.dashboard .unknown-toggle .segments button { font-size: 10px; padding: 5px 7px; border: 0; border-radius: 5px; }
+.dashboard .unknown-toggle .segments { flex: 0 0 auto; display: inline-flex; gap: 4px; margin: 0; padding: 3px; border: 1px solid #acc7db1f; border-radius: 9px; background: #0c171f; }
+.dashboard .unknown-toggle .segments button { flex: 0 0 auto; min-width: 44px; min-height: 28px; padding: 5px 12px; font-size: 11px; font-weight: 500; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #b9cbd3; }
+.dashboard .unknown-toggle .segments button:hover:not(:disabled) { background: var(--jelli-accent-soft); border-color: var(--jelli-accent); color: var(--jelli-accent); }
 /* Dashboard surfaces are scoped so Jelli's compact canvas and quick menu stay intact. */
 .theme-crimson { --jelli-accent: #ff8f9c; --jelli-accent-soft: #ff8f9c18; }
 .theme-oled .glass { background: #050709; }
@@ -44,7 +46,7 @@
 .card-display .control-button { flex: 1 1 calc(50% - 4px); min-width: 90px; }
 .card-battery .control-button, .card-hardware .control-button, .card-games .control-button, .card-app .control-shell, .card-compatibility .control-shell { flex-basis: 100%; }
 .card-power .control-shell .mode, .card-fans .control-shell .mode, .card-hardware .control-shell .mode, .card-games .control-shell .mode, .card-gpu .control-shell .mode, .card-display .control-shell .mode, .card-battery .control-shell .mode { min-height: 36px; padding: 9px 12px; font-size: 11.5px; border-radius: 8px; }
-.card-gpu .toggle-row, .card-display .toggle-row, .card-battery .toggle-row, .card-hardware .toggle-row, .card-fans .toggle-row, .card-games .toggle-row { min-height: 36px; font-size: 12px; padding: 7px 2px; }
+.card-gpu .toggle-row, .card-display .toggle-row, .card-battery .toggle-row, .card-hardware .toggle-row, .card-fans .toggle-row, .card-games .toggle-row, .card-rgb .toggle-row, .card-keyboard .toggle-row { min-height: 36px; font-size: 12px; padding: 7px 2px; }
 .card-app .toggle-row { min-height: 40px; font-size: 13px; padding: 8px 2px; }
 .card-app .control-shell .mode, .card-compatibility .control-shell .mode { min-height: 38px; padding: 10px 14px; font-size: 12px; border-radius: 8px; }
 .game-hud-card { margin-top: 8px; }
@@ -64,7 +66,7 @@
 .control-shell .dial-field { display: block; padding: 9px; border-radius: 9px; }
 .control-shell .dial-field strong { font-size: 22px; line-height: 1.4; }
 .toggle-row { min-height: 33px; font-size: 11px; border-radius: 7px; padding: 6px 1px; }
-.unknown-state { display: block; font-size: 9px; font-weight: 400; color: #a8b7bd; margin-top: 4px; }
+.unknown-state { display: block; font-size: 10px; font-weight: 400; color: #8fa6b0; margin-top: 2px; }
 .switch { flex-shrink: 0; }
 [aria-checked=mixed] .switch i { transform: translateX(6px); }
 .operation-feedback { font-size: 10px; line-height: 1.5; margin: 6px 2px 3px; color: #a6bac4; overflow-wrap: anywhere; }
@@ -154,4 +156,4 @@
 
 .dashboard .telemetry-cards { gap: 8px; }
 .dashboard .dashboard-content > .section-grid + section { margin-top: 12px; }
-.dashboard .hardware-card button:not(.keyboard-preview button) { min-height: 36px; }
+.dashboard .hardware-card button:not(.keyboard-preview button):not(.unknown-toggle .segments button) { min-height: 36px; }

@@ -35,6 +35,7 @@ public partial class Form1
     private bool _restoringLighting = true;
     private bool _updatingKeyboard;
     private bool _keyboardBusy;
+    private int _idleTimeoutReadInFlight;
     private string? _keyboardNotice;
     private string? _keyboardUiSignature;
     private Label? _lblKeyboardEvidence;
@@ -101,6 +102,19 @@ public partial class Form1
         if (_lblKeyboardEvidence != null) _lblKeyboardEvidence.Text = projection.Explanation;
         UpdateKeyboardSwitches();
         UpdateChassisLogoUi(capabilities);
+        if (projection.IdleTimeout && !_wmi.KeyboardControl.State.IdleTimeout.HasValue &&
+            Interlocked.CompareExchange(ref _idleTimeoutReadInFlight, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (_wmi.KeyboardControl.RefreshIdleTimeout())
+                        SafeInvoke(() => { UpdateKeyboardSwitches(); _jelli?.PublishState(); });
+                }
+                finally { Interlocked.Exchange(ref _idleTimeoutReadInFlight, 0); }
+            });
+        }
     }
 
     private static void PersistKeyboardSetting(string name, int value)
@@ -127,6 +141,8 @@ public partial class Form1
             var result = _wmi.KeyboardControl.Restore(projection.Power ? preferences.Enabled : null,
                 projection.IdleTimeout ? preferences.IdleTimeout : null);
             _keyboardNotice = result?.Message;
+            if (projection.IdleTimeout && !preferences.IdleTimeout.HasValue)
+                _wmi.KeyboardControl.RefreshIdleTimeout();
         }
         else if (_wmi.Keyboard.SupportsRgb)
         {
@@ -137,8 +153,13 @@ public partial class Form1
                 finally { _restoringLighting = true; }
             }
             var timeout = ExplicitKeyboardPreference("KeyboardIdleTimeout");
-            if (timeout.HasValue && KeyboardControlProjection.From(_wmi.Capabilities).IdleTimeout)
-                _keyboardNotice = _wmi.KeyboardControl.Apply(null, timeout).Message;
+            if (KeyboardControlProjection.From(_wmi.Capabilities).IdleTimeout)
+            {
+                if (timeout.HasValue)
+                    _keyboardNotice = _wmi.KeyboardControl.Apply(null, timeout).Message;
+                else
+                    _wmi.KeyboardControl.RefreshIdleTimeout();
+            }
         }
         UpdateKeyboardSwitches();
     }

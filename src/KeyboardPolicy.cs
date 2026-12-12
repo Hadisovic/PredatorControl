@@ -112,4 +112,18 @@ internal sealed class KeyboardController(KeyboardCapabilities capabilities, IKey
 
     public KeyboardOperationResult? Restore(bool? enabled, bool? timeout)
         => enabled.HasValue || timeout.HasValue ? Apply(enabled, timeout) : null;
+
+    public bool RefreshIdleTimeout()
+    {
+        lock (HardwareWriteGate.CommandLock)
+        lock (_gate)
+        {
+            if (!capabilities.SupportsIdleTimeout) return false;
+            if (!firmware.TryRead(out uint current)) return false;
+            uint timeoutByte = (current >> 8) & 0xFFU;
+            if (timeoutByte is not (0 or 30)) return false;
+            State = State with { IdleTimeout = timeoutByte != 0 };
+            return true;
+        }
+    }
 }

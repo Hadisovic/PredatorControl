@@ -404,6 +404,7 @@ namespace PredatorControlApp
             _gameSync = new GameSyncController();
             _gameSync.GameDetected += OnGameDetected;
             _gameSync.GameExited += OnGameExited;
+            _gameSync.ProfilesChanged += OnGameSyncProfilesChanged;
 
             if (_gameSync.IsEnabled)
             {
@@ -416,6 +417,9 @@ namespace PredatorControlApp
             SystemEvents.SessionEnding += OnSessionEnding;
             FormClosed += (s, e) =>
             {
+                _gameSync.GameDetected -= OnGameDetected;
+                _gameSync.GameExited -= OnGameExited;
+                _gameSync.ProfilesChanged -= OnGameSyncProfilesChanged;
                 _wmi.CompatibilityChanged -= OnCompatibilityChanged;
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                 SystemEvents.SessionEnding -= OnSessionEnding;

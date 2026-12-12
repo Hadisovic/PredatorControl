@@ -28,6 +28,21 @@ internal static class AcerAgentAuthentication
         return true;
     }
 
+    internal static bool IsChallengeNotRequiredReply(string? reply)
+    {
+        if (string.IsNullOrEmpty(reply) || reply.Length > 16384) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(reply, new JsonDocumentOptions { MaxDepth = 8 });
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                !root.EnumerateObject().GroupBy(p => p.Name).Any(g => g.Count() != 1) &&
+                root.TryGetProperty("request", out var echo) && echo.ValueKind == JsonValueKind.String && echo.GetString() == "Request_Challenge" &&
+                root.TryGetProperty("result", out var result) && !IsZeroResult(result);
+        }
+        catch (JsonException) { return false; }
+    }
+
     internal static bool IsAuthenticated(string? reply)
     {
         using var document = ParseReply(reply, "Challenge");
@@ -71,6 +86,10 @@ internal static class AcerAgentAuthentication
     private static bool ValidNonce(string? nonce) => !string.IsNullOrEmpty(nonce) && nonce.Length <= 4096 && !nonce.Any(char.IsControl);
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static bool IsZeroResult(JsonElement result) =>
+        (result.ValueKind == JsonValueKind.String && result.GetString() == "0") ||
+        (result.ValueKind == JsonValueKind.Number && result.TryGetInt32(out int code) && code == 0);
 
     private static JsonDocument? ParseReply(string? reply, string request)
     {

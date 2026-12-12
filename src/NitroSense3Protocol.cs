@@ -70,7 +70,7 @@ internal static class NitroSense3Protocol
     }
     internal static ulong? ExchangeDirect(ushort command, ulong input, bool wide)
     {
-        if (!(command == 20 && !wide && input == 519) &&
+        if (!(command == 20 && !wide && input is 519 or 0x0A) &&
             !(command == 17 && wide && input is 7 or 0x10007 && HardwareWriteGate.InScope(HardwareFeature.CoolBoost, ApgeBackend))) return null;
         try
         {
@@ -120,40 +120,63 @@ internal static class NitroSense3Protocol
     internal static bool? CoolBoostState(ulong? reply) => reply.HasValue && (reply.Value & 255) == 0 && ((reply.Value >> 8) & 255) <= 1
         ? ((reply.Value >> 8) & 255) == 1 : null;
 
+    private static readonly SemaphoreSlim ExchangeLock = new(1, 1);
+
+    private static bool IsGroupColorWriteAuthorized() =>
+        HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-wmi-rgb") ||
+        HardwareWriteGate.InScope(HardwareFeature.Rgb, Backend);
+
     internal static async Task<ulong?> Exchange(ushort command, ulong input, bool wide)
     {
-        // PredatorSense 3 uses the same pipe with shifted opcodes. Pin the reviewed
-        // service generation before even sending a read request to that endpoint.
-        var service = OemServiceManager.ReadServiceEvidence("PSSvc");
-        if (service is not { Exists: true, Running: true, Trusted: true } ||
-            !string.Equals(service.BinarySha256, VerifiedAcerProtocol.Nitro3ServiceSha256, StringComparison.OrdinalIgnoreCase))
-        { LastReadFailure = "PSSvc is unavailable or its protocol generation has not been reviewed."; return null; }
-        // Only recovered CoolBoost and Nitro 2022 OperationMode operations are implemented; no general-purpose firmware command entry point.
+        // Only recovered CoolBoost, Nitro 2022 OperationMode, and GamingLedGroupColor operations are implemented; no general-purpose firmware command entry point.
         bool allowed = (command == 20 && !wide && input == 519) ||
             (command == 17 && wide && input is 7 or 0x10007 && HardwareWriteGate.InScope(HardwareFeature.CoolBoost, Backend)) ||
             (command == CmdWmiGetGamingMiscSetting && !wide && input == MiscSubfunctionOperationMode) ||
             ((command == CmdSetOperationMode && !wide && input is ModeQuiet or ModeDefault or ModePerformance ||
               command == CmdWmiSetGamingMiscSetting && wide && input is 0x000B or 0x010B or 0x040B) &&
-             HardwareWriteGate.InScope(HardwareFeature.Power, OperationModePipeBackend));
+             HardwareWriteGate.InScope(HardwareFeature.Power, OperationModePipeBackend)) ||
+            (command == CmdGamingLedGroupColorGet && !wide && input <= 3) ||
+            (command == CmdGamingLedGroupColorSet && wide && (input & 0xFF) <= 3 && (input >> 32) == 0 && IsGroupColorWriteAuthorized());
         if (!allowed) return null;
-        bool isRead = command is 20 or CmdWmiGetGamingMiscSetting;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        using var pipe = new NamedPipeClientStream(".", "PredatorSense_service_namedpipe", PipeDirection.InOut, PipeOptions.Asynchronous);
+        bool isRead = command is 20 or CmdWmiGetGamingMiscSetting or CmdGamingLedGroupColorGet;
+        if (!await ExchangeLock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false))
+        {
+            if (isRead) LastReadFailure = "Pipe exchange timed out waiting for lock";
+            return null;
+        }
         try
         {
-            if (isRead) LastReadFailure = "Connecting";
-            await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
-            if (!AcerAgentEndpoint.PipeTrusted(pipe.SafePipeHandle, "PSSvc")) { if (isRead) LastReadFailure = "Pipe server is not the trusted PSSvc process"; return null; }
-            if (isRead) LastReadFailure = "Awaiting reply";
-            if (!isRead && !HardwareWriteGate.InScope(command == 17 ? HardwareFeature.CoolBoost : HardwareFeature.Power,
-                command == 17 ? Backend : OperationModePipeBackend)) return null;
-            await pipe.WriteAsync(Encode(command, input, wide), deadline.Token).ConfigureAwait(false);
-            ulong? reply = await ReadReply(pipe, isRead, deadline.Token).ConfigureAwait(false);
-            if (isRead) LastReadFailure = reply.HasValue ? $"Firmware status={reply.Value & 255}, state={(reply.Value >> 8) & 255}" : "Malformed, truncated or timed-out reply";
-            return reply;
+            // PredatorSense 3 uses the same pipe with shifted opcodes. Pin the reviewed
+            // service generation before even sending a read request to that endpoint.
+            var service = OemServiceManager.ReadServiceEvidence("PSSvc");
+            if (service is not { Exists: true, Running: true, Trusted: true } ||
+                !string.Equals(service.BinarySha256, VerifiedAcerProtocol.Nitro3ServiceSha256, StringComparison.OrdinalIgnoreCase))
+            { LastReadFailure = "PSSvc is unavailable or its protocol generation has not been reviewed."; return null; }
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var pipe = new NamedPipeClientStream(".", "PredatorSense_service_namedpipe", PipeDirection.InOut, PipeOptions.Asynchronous);
+            try
+            {
+                if (isRead) LastReadFailure = "Connecting";
+                await pipe.ConnectAsync(deadline.Token).ConfigureAwait(false);
+                if (!AcerAgentEndpoint.PipeTrusted(pipe.SafePipeHandle, "PSSvc")) { if (isRead) LastReadFailure = "Pipe server is not the trusted PSSvc process"; return null; }
+                if (isRead) LastReadFailure = "Awaiting reply";
+                bool writeAuthorized = command switch
+                {
+                    17 => HardwareWriteGate.InScope(HardwareFeature.CoolBoost, Backend),
+                    CmdGamingLedGroupColorSet => IsGroupColorWriteAuthorized(),
+                    _ => HardwareWriteGate.InScope(HardwareFeature.Power, OperationModePipeBackend)
+                };
+                if (!isRead && !writeAuthorized) return null;
+                await pipe.WriteAsync(Encode(command, input, wide), deadline.Token).ConfigureAwait(false);
+                ulong? reply = await ReadReply(pipe, isRead, deadline.Token).ConfigureAwait(false);
+                if (isRead) LastReadFailure = reply.HasValue ? $"Firmware status={reply.Value & 255}, state={(reply.Value >> 8) & 255}" : "Malformed, truncated or timed-out reply";
+                return reply;
+            }
+            catch (IOException) { if (isRead) LastReadFailure = "Pipe I/O failed"; return null; }
+            catch (UnauthorizedAccessException) { if (isRead) LastReadFailure = "Pipe access denied"; return null; }
+            catch (OperationCanceledException) { if (isRead) LastReadFailure = "Pipe exchange timed out"; return null; }
         }
-        catch (IOException) { if (isRead) LastReadFailure = "Pipe I/O failed"; return null; }
-        catch (UnauthorizedAccessException) { if (isRead) LastReadFailure = "Pipe access denied"; return null; }
-        catch (OperationCanceledException) { if (isRead) LastReadFailure = "Pipe exchange timed out"; return null; }
+        finally { ExchangeLock.Release(); }
     }
 }

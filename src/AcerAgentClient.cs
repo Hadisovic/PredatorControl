@@ -72,24 +72,32 @@ namespace PredatorControlApp
             "OPERATING_MODE" => HardwareWriteGate.InScope(HardwareFeature.Power, "acer-wmi-profile") || HardwareWriteGate.InScope(HardwareFeature.Power, VerifiedAcerProtocol.PowerBackend),
             "FAN_CONTROL" => HardwareWriteGate.InScope(HardwareFeature.FanAuto, VerifiedAcerProtocol.FanBackend) || HardwareWriteGate.InScope(HardwareFeature.FanMax, VerifiedAcerProtocol.FanBackend) ||
                              HardwareWriteGate.InScope(HardwareFeature.FanManual, VerifiedAcerProtocol.FanBackend) ||
+                             HardwareWriteGate.InScope(HardwareFeature.AuxFan, VerifiedAcerProtocol.FanBackend) ||
                              HardwareWriteGate.InScope(HardwareFeature.FanAuto, "acer-wmi-fans") ||
                              HardwareWriteGate.InScope(HardwareFeature.FanMax, "acer-wmi-fans") ||
-                             HardwareWriteGate.InScope(HardwareFeature.FanManual, "acer-wmi-fans"),
+                             HardwareWriteGate.InScope(HardwareFeature.FanManual, "acer-wmi-fans") ||
+                             HardwareWriteGate.InScope(HardwareFeature.AuxFan, "acer-wmi-fans"),
             "LCD_OVERDRIVE" => HardwareWriteGate.InScope(HardwareFeature.LcdOverdrive, "acer-wmi-lcd"),
             "BOOT_SOUND" or "CUSTOM_BOOT_LOGO" => HardwareWriteGate.InScope(HardwareFeature.BootSound, "acer-wmi-misc"),
             "COOL_BOOST" => HardwareWriteGate.InScope(HardwareFeature.CoolBoost, VerifiedAcerProtocol.CoolBoostBackend),
             "STICKY_KEY" => HardwareWriteGate.InScope(HardwareFeature.StickyKey, "acer-agent-stickykey"),
+            "LIGHTING" => HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-agent") || HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-wmi-rgb"),
+            "BACKLIGHT_30S" => HardwareWriteGate.InScope(HardwareFeature.KeyboardTimeout, "acer-agent") || HardwareWriteGate.InScope(HardwareFeature.KeyboardTimeout, "apge-keyboard"),
             null => HardwareWriteGate.InScope(HardwareFeature.GpuMux, "acer-agent") ||
                     HardwareWriteGate.InScope(HardwareFeature.Power, VerifiedAcerProtocol.PowerBackend) ||
                     HardwareWriteGate.InScope(HardwareFeature.FanAuto, VerifiedAcerProtocol.FanBackend) || HardwareWriteGate.InScope(HardwareFeature.FanMax, VerifiedAcerProtocol.FanBackend) ||
                     HardwareWriteGate.InScope(HardwareFeature.FanManual, VerifiedAcerProtocol.FanBackend) ||
+                    HardwareWriteGate.InScope(HardwareFeature.AuxFan, VerifiedAcerProtocol.FanBackend) ||
                     HardwareWriteGate.InScope(HardwareFeature.CoolBoost, VerifiedAcerProtocol.CoolBoostBackend) ||
                     HardwareWriteGate.InScope(HardwareFeature.StickyKey, "acer-agent-stickykey") ||
+                    HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-agent") || HardwareWriteGate.InScope(HardwareFeature.Rgb, "acer-wmi-rgb") ||
+                    HardwareWriteGate.InScope(HardwareFeature.KeyboardTimeout, "acer-agent") || HardwareWriteGate.InScope(HardwareFeature.KeyboardTimeout, "apge-keyboard") ||
                     HardwareWriteGate.InScope(HardwareFeature.WinKey, "acer-wmi-winkey") ||
                     HardwareWriteGate.InScope(HardwareFeature.Power, "acer-wmi-profile") ||
                     HardwareWriteGate.InScope(HardwareFeature.FanAuto, "acer-wmi-fans") ||
                     HardwareWriteGate.InScope(HardwareFeature.FanMax, "acer-wmi-fans") ||
                     HardwareWriteGate.InScope(HardwareFeature.FanManual, "acer-wmi-fans") ||
+                    HardwareWriteGate.InScope(HardwareFeature.AuxFan, "acer-wmi-fans") ||
                     HardwareWriteGate.InScope(HardwareFeature.LcdOverdrive, "acer-wmi-lcd") ||
                     HardwareWriteGate.InScope(HardwareFeature.BootSound, "acer-wmi-misc"),
             _ => false
@@ -127,16 +135,17 @@ namespace PredatorControlApp
             if (write && !IsAuthorizedWrite()) return null;
             if (write && (HardwareWriteGate.InScope(HardwareFeature.Power, VerifiedAcerProtocol.PowerBackend) ||
                 HardwareWriteGate.InScope(HardwareFeature.FanAuto, VerifiedAcerProtocol.FanBackend) || HardwareWriteGate.InScope(HardwareFeature.FanMax, VerifiedAcerProtocol.FanBackend) ||
-                HardwareWriteGate.InScope(HardwareFeature.FanManual, VerifiedAcerProtocol.FanBackend)) &&
+                HardwareWriteGate.InScope(HardwareFeature.FanManual, VerifiedAcerProtocol.FanBackend) || HardwareWriteGate.InScope(HardwareFeature.AuxFan, VerifiedAcerProtocol.FanBackend)) &&
                 !VerifiedAcerProtocol.AuthorizedWritePayload(jsonPayload)) return null;
             if (!write && packetId is not (CMD_INITIALIZATION or CMD_GET_MONITOR_DATA or CMD_GET_UPDATED_DATA or CMD_GET_CONNECTED_DEVICE)) return null;
-            if (!await _sendLock.WaitAsync(timeoutMs).ConfigureAwait(false)) return null;
+            int effectiveTimeout = Math.Max(timeoutMs, 2000);
+            if (!await _sendLock.WaitAsync(effectiveTimeout).ConfigureAwait(false)) return null;
             try
             {
                 var service = OemServiceManager.ReadServiceEvidence("AASSvc");
                 if (!VerifiedAcerProtocol.ReviewedService(service))
                     return null;
-                return await SendReviewedSessionAsync(packetId, jsonPayload, service, Math.Max(timeoutMs, 2000)).ConfigureAwait(false);
+                return await SendReviewedSessionAsync(packetId, jsonPayload, service, effectiveTimeout).ConfigureAwait(false);
             }
             catch { /* Failure, cancellation or ambiguous acknowledgement must never cause a second write. */ }
             finally { _sendLock.Release(); }
@@ -168,8 +177,11 @@ namespace PredatorControlApp
             string? reply = await SendCommandAsync(CMD_SET_DEVICE_DATA,
                 JsonSerializer.Serialize(new { Function = "OPERATING_MODE", Parameter = new { mode } })).ConfigureAwait(false);
             byte? actual = VerifiedAcerProtocol.ParseCurrentMode(await GetDeviceDataAsync("OPERATING_MODE").ConfigureAwait(false));
+            if (reply == null)
+                return new("failed", "The performance-mode command was not acknowledged by the OEM service.",
+                    actual.HasValue && actual.Value != mode ? "readback-mismatch" : "readback-unavailable");
             return actual == mode ? new("confirmed", "Performance mode confirmed by the reviewed OEM service.")
-                : actual.HasValue && reply != null ? new("failed", "OEM performance-mode readback differs from the requested state.", "readback-mismatch")
+                : actual.HasValue ? new("failed", "OEM performance-mode readback differs from the requested state.", "readback-mismatch")
                 : new("unverified", "OEM service responded; performance-mode readback is unavailable.", "readback-unavailable");
         }
 
@@ -214,6 +226,10 @@ namespace PredatorControlApp
                         record["fan_custom_auto"] = 0;
                         foundGpu = true;
                     }
+                    else if (fans.Any(f => f.Index == index && string.Equals(f.Name, name, StringComparison.Ordinal)))
+                    {
+                        // Preserve additional validated channels (e.g., SYS/AUX/GPU2).
+                    }
                     else return new("failed", "An unrecognized fan record prevents custom mode.", "invalid-parameter", feature);
                 }
                 if (!foundCpu || !foundGpu) return new("failed", "The live fan list does not match the CPU/GPU sliders.", "invalid-parameter", feature);
@@ -226,9 +242,59 @@ namespace PredatorControlApp
             if (actual?.Mode != mode) return new("failed", reply == null ? "The fan command was not acknowledged or its readback is unavailable." : "Fan mode readback differs from the requested state.",
                 actual.HasValue ? "readback-mismatch" : "readback-unavailable", feature);
             if (mode == 2 && (!VerifiedAcerProtocol.FanSpeedMatches(actual.Value.CustomData, fans, cpuSpeed!.Value, gpuSpeed!.Value) ||
-                !VerifiedAcerProtocol.AllFansManual(actual.Value.CustomData)))
+                !VerifiedAcerProtocol.AllFansManual(actual.Value.CustomData, fans)))
                 return new("failed", "Custom fan speed or manual-state readback differs from the requested setting.", "readback-mismatch", feature);
             return new("confirmed", "Fan mode confirmed by the reviewed OEM service.", null, feature);
+        }
+
+        internal static async Task<HardwareOperationResult> SetReviewedAuxFanSpeedAsync(IReadOnlyList<OemFanChannel> fans, byte auxSpeed)
+        {
+            if (!HardwareWriteGate.InScope(HardwareFeature.AuxFan, VerifiedAcerProtocol.FanBackend))
+                return new("failed", "Auxiliary fan mode is not authorized.", "unverified-command", HardwareFeature.AuxFan);
+            if (!VerifiedAcerProtocol.TryGetAuxOrGpu2Fan(fans, out var auxFan) ||
+                auxSpeed is < 10 or > 100 || auxSpeed < auxFan.Minimum || auxSpeed > auxFan.Maximum)
+                return new("failed", "The live auxiliary fan channel or requested speed is outside its verified range.", "invalid-parameter", HardwareFeature.AuxFan);
+
+            var liveFans = VerifiedAcerProtocol.ParseFans(await QueryCapabilityAsync("SUPPORT_FAN_CONTROL").ConfigureAwait(false));
+            if (!liveFans.SequenceEqual(fans)) return new("failed", "Fan interfaces changed; refresh compatibility. No command was sent.", "stale-capabilities", HardwareFeature.AuxFan);
+            var current = VerifiedAcerProtocol.ParseFanState(await GetDeviceDataAsync("FAN_CONTROL").ConfigureAwait(false), fans);
+            if (!current.HasValue) return new("failed", "Current fan configuration is unavailable; no command was sent.", "readback-unavailable", HardwareFeature.AuxFan);
+
+            var records = JsonNode.Parse(current.Value.CustomData.GetRawText())?.AsArray();
+            if (records == null || records.Count != fans.Count) return new("failed", "Current fan records could not be updated safely.", "readback-failed", HardwareFeature.AuxFan);
+            bool foundAux = false;
+            foreach (var node in records)
+            {
+                if (node is not JsonObject record || record["fan_name"] is not JsonValue nameNode || !nameNode.TryGetValue<string>(out var name) ||
+                    record["fan_index"] is not JsonValue indexNode || !indexNode.TryGetValue<int>(out int index))
+                    return new("failed", "The current fan records changed shape; no command was sent.", "readback-failed", HardwareFeature.AuxFan);
+                if (index == auxFan.Index && string.Equals(name, auxFan.Name, StringComparison.Ordinal))
+                {
+                    record["fan_custom_speed"] = auxSpeed;
+                    record["fan_custom_auto"] = 0;
+                    foundAux = true;
+                }
+                else if (!fans.Any(f => f.Index == index && string.Equals(f.Name, name, StringComparison.Ordinal)))
+                {
+                    return new("failed", "An unrecognized fan record prevents auxiliary fan mode.", "invalid-parameter", HardwareFeature.AuxFan);
+                }
+            }
+            if (!foundAux) return new("failed", "The live fan list does not match the auxiliary fan channel.", "invalid-parameter", HardwareFeature.AuxFan);
+
+            string? reply = await SendCommandAsync(CMD_SET_DEVICE_DATA, JsonSerializer.Serialize(new
+                { Function = "FAN_CONTROL", Parameter = new { mode = (byte)2, custom_fan_data = records } })).ConfigureAwait(false);
+            var actual = VerifiedAcerProtocol.ParseFanState(await GetDeviceDataAsync("FAN_CONTROL").ConfigureAwait(false), fans);
+            if (actual?.Mode != 2) return new("failed", reply == null ? "The auxiliary fan command was not acknowledged or its readback is unavailable." : "Fan mode readback differs from the requested state.",
+                actual.HasValue ? "readback-mismatch" : "readback-unavailable", HardwareFeature.AuxFan);
+
+            bool auxMatched = actual.Value.CustomData.ValueKind == JsonValueKind.Array && actual.Value.CustomData.EnumerateArray().Any(item =>
+                item.TryGetProperty("fan_index", out var idx) && idx.TryGetInt32(out int i) && i == auxFan.Index &&
+                item.TryGetProperty("fan_name", out var nm) && nm.ValueKind == JsonValueKind.String && nm.GetString() == auxFan.Name &&
+                item.TryGetProperty("fan_custom_speed", out var sp) && sp.TryGetInt32(out int s) && s == auxSpeed &&
+                item.TryGetProperty("fan_custom_auto", out var au) && au.TryGetInt32(out int a) && a == 0);
+            if (!auxMatched)
+                return new("failed", "Auxiliary fan speed or manual-state readback differs from the requested setting.", "readback-mismatch", HardwareFeature.AuxFan);
+            return new("confirmed", "Auxiliary fan speed confirmed by the reviewed OEM service.", null, HardwareFeature.AuxFan);
         }
 
         /// <summary>
@@ -263,20 +329,8 @@ namespace PredatorControlApp
         /// Bit 2 (4): Auto / Advanced Optimus
         /// Returns e.g. 7 (all 3 supported) or 3 (Optimus + Discrete).
         /// </summary>
-        public static async Task<int> GetGpuModeCapabilityAsync()
-        {
-            if (VerifiedAcerProtocol.ReviewedService(OemServiceManager.ReadServiceEvidence("AASSvc")))
-                return VerifiedAcerProtocol.ParseGpuMask(await QueryCapabilityAsync("SUPPORT_GPU_MODE_CAPABILITY").ConfigureAwait(false));
-            try
-            {
-                int mask = AcerAgentProtocol.GpuMask(await SendCommandAsync(CMD_INITIALIZATION, "{}").ConfigureAwait(false));
-                if (mask is > 0 and <= 7) return mask;
-            }
-            catch { }
-
-            // A saved mask or one current mode cannot prove which other modes firmware supports.
-            return 0;
-        }
+        public static async Task<int> GetGpuModeCapabilityAsync() =>
+            VerifiedAcerProtocol.ParseGpuMask(await QueryCapabilityAsync("SUPPORT_GPU_MODE_CAPABILITY").ConfigureAwait(false));
 
         /// <summary>
         /// Queries device data via GET_UPDATED_DATA (Packet 20).

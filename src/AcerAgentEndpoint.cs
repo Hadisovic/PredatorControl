@@ -15,22 +15,39 @@ internal static class AcerAgentEndpoint
     private const int AF_INET = 2;
     private const int TCP_TABLE_OWNER_PID_LISTENER = 3;
     private const int TCP_TABLE_OWNER_PID_CONNECTIONS = 4;
+    private const uint ERROR_INSUFFICIENT_BUFFER = 122;
+    private const uint MIB_TCP_STATE_ESTAB = 5;
 
     internal static bool PipeTrusted(SafePipeHandle handle) => GetNamedPipeServerProcessId(handle, out uint pid) && OemServiceManager.IsTrustedAgentProcess(pid);
     internal static bool PipeTrusted(SafePipeHandle handle, string service) => GetNamedPipeServerProcessId(handle, out uint pid) && OemServiceManager.IsTrustedAgentProcess(pid, service);
 
     internal static bool TcpTrusted(int port) => TcpTrusted(port, out _);
 
+    private static IntPtr ReadExtendedTcpTable(int tableClass, out int size)
+    {
+        size = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, tableClass, 0);
+        if (size is < 4 or > 1048576) return IntPtr.Zero;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            int allocSize = Math.Min(size + 1024, 1048576);
+            size = allocSize;
+            IntPtr buffer = Marshal.AllocHGlobal(allocSize);
+            uint err = GetExtendedTcpTable(buffer, ref size, false, AF_INET, tableClass, 0);
+            if (err == 0) return buffer;
+            Marshal.FreeHGlobal(buffer);
+            if (err != ERROR_INSUFFICIENT_BUFFER || size is < 4 or > 1048576) return IntPtr.Zero;
+        }
+        return IntPtr.Zero;
+    }
+
     internal static bool TcpTrusted(int port, out uint listenerPid)
     {
         listenerPid = 0;
-        int size = 0;
-        GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
-        if (size is < 4 or > 1048576) return false;
-        IntPtr buffer = Marshal.AllocHGlobal(size);
+        IntPtr buffer = ReadExtendedTcpTable(TCP_TABLE_OWNER_PID_LISTENER, out int size);
+        if (buffer == IntPtr.Zero) return false;
         try
         {
-            if (GetExtendedTcpTable(buffer, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != 0) return false;
             int count = Marshal.ReadInt32(buffer);
             if (count < 0 || count > (size - 4) / 24) return false;
             for (int i = 0; i < count; i++)
@@ -56,21 +73,20 @@ internal static class AcerAgentEndpoint
     /// </summary>
     internal static bool TcpConnectedToTrustedServer(Socket clientSocket, int serverPort, uint expectedServerPid)
     {
-        if (clientSocket.LocalEndPoint is not IPEndPoint localEp) return false;
+        if (expectedServerPid == 0 || clientSocket.LocalEndPoint is not IPEndPoint localEp) return false;
         int clientPort = localEp.Port;
 
-        int size = 0;
-        GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-        if (size is < 4 or > 1048576) return false;
-        IntPtr buffer = Marshal.AllocHGlobal(size);
+        IntPtr buffer = ReadExtendedTcpTable(TCP_TABLE_OWNER_PID_CONNECTIONS, out int size);
+        if (buffer == IntPtr.Zero) return false;
         try
         {
-            if (GetExtendedTcpTable(buffer, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != 0) return false;
             int count = Marshal.ReadInt32(buffer);
             if (count < 0 || count > (size - 4) / 24) return false;
             for (int i = 0; i < count; i++)
             {
                 IntPtr row = IntPtr.Add(buffer, 4 + i * 24);
+                uint state = unchecked((uint)Marshal.ReadInt32(row, 0));
+                if (state != MIB_TCP_STATE_ESTAB) continue;
                 uint localAddr = unchecked((uint)Marshal.ReadInt32(row, 4));
                 int localPort = (Marshal.ReadByte(row, 8) << 8) | Marshal.ReadByte(row, 9);
                 uint remoteAddr = unchecked((uint)Marshal.ReadInt32(row, 12));
@@ -81,7 +97,7 @@ internal static class AcerAgentEndpoint
                 if (localPort == serverPort && remotePort == clientPort &&
                     localAddr == 0x0100007F && remoteAddr == 0x0100007F)
                 {
-                    return pid == expectedServerPid || OemServiceManager.IsTrustedAgentProcess(pid);
+                    return pid == expectedServerPid || (pid != 0 && OemServiceManager.IsTrustedAgentProcess(pid));
                 }
             }
             return false;

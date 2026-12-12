@@ -31,6 +31,7 @@ public partial class Form1
     private Color _chassisLogoColor = Color.FromArgb(0, 229, 255);
     private bool _updatingChassisLogo;
     private bool _chassisLogoBusy;
+    private int _chassisLogoPollInFlight;
     private bool _restoringLighting = true;
     private bool _updatingKeyboard;
     private bool _keyboardBusy;
@@ -49,6 +50,11 @@ public partial class Form1
     private void RefreshKeyboardCapabilityUi(HardwareCapabilities capabilities)
     {
         var projection = KeyboardControlProjection.From(capabilities);
+        if (!capabilities.IsCurrent)
+        {
+            if (_lblKeyboardEvidence != null) _lblKeyboardEvidence.Text = projection.Explanation;
+            return;
+        }
         string signature = KeyboardUiSignature(projection, capabilities);
         if (_keyboardUiSignature == null) _keyboardUiSignature = signature;
         if (_keyboardUiSignature != signature && _tabPanels[2] != null)
@@ -212,12 +218,30 @@ public partial class Form1
         _ => mode.ToString()
     };
 
-    private void UpdateChassisLogoUi(HardwareCapabilities? capabilities = null)
+    private void UpdateChassisLogoUi(HardwareCapabilities? capabilities = null, bool refreshFromHardware = true)
     {
         var caps = capabilities ?? _wmi.Capabilities;
         bool supported = caps.SupportsChassisLogo;
         var evidence = caps.Results.GetValueOrDefault(HardwareFeature.ChassisLogo);
-        var state = supported ? _wmi.GetChassisLogoState() : null;
+        var state = supported ? _cachedChassisLogoState : null;
+
+        if (supported && refreshFromHardware && caps.IsCurrent && Interlocked.CompareExchange(ref _chassisLogoPollInFlight, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var latest = _wmi.GetChassisLogoState();
+                    _cachedChassisLogoState = latest;
+                    SafeInvoke(() => UpdateChassisLogoUi(_wmi.Capabilities, refreshFromHardware: false));
+                }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref _chassisLogoPollInFlight, 0);
+                }
+            });
+        }
 
         _updatingChassisLogo = true;
         try
@@ -300,10 +324,16 @@ public partial class Form1
         UpdateChassisLogoUi();
         try
         {
-            var result = await Task.Run(() => _wmi.SetChassisLogo(enabled, mode, color, brightness, speed));
+            var (result, latest) = await Task.Run(() =>
+            {
+                var r = _wmi.SetChassisLogo(enabled, mode, color, brightness, speed);
+                var s = r.Accepted ? (_wmi.GetChassisLogoState() ?? new ChassisLogoState(enabled, mode, color.R, color.G, color.B, brightness, speed)) : null;
+                return (r, s);
+            });
+            if (latest != null) _cachedChassisLogoState = latest;
             if (!IsDisposed)
             {
-                UpdateChassisLogoUi();
+                UpdateChassisLogoUi(refreshFromHardware: false);
                 if (_lblChassisLogoStatus != null && !string.IsNullOrWhiteSpace(result.Message))
                     _lblChassisLogoStatus.Text = result.Message;
                 _jelli?.PublishState();
@@ -313,7 +343,7 @@ public partial class Form1
         finally
         {
             _chassisLogoBusy = false;
-            if (!IsDisposed) UpdateChassisLogoUi();
+            if (!IsDisposed) UpdateChassisLogoUi(refreshFromHardware: false);
         }
     }
 

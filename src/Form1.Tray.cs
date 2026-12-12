@@ -51,7 +51,6 @@ namespace PredatorControlApp
             {
                 _trayCoolBoost = new ToolStripMenuItem("CoolBoost", null, (s, e) => ToggleCoolBoost())
                 {
-                    CheckOnClick = true,
                     Checked = _wmi.CoolBoost,
                     Visible = _wmi.Capabilities.SupportsCoolBoost
                 };
@@ -111,11 +110,17 @@ namespace PredatorControlApp
             {
                 if (_switchWinKeyLock != null) _switchWinKeyLock.Checked = !_switchWinKeyLock.Checked;
             });
-            var trayLcdOverdrive = new ToolStripMenuItem("LCD Overdrive", null, (s, e) =>
+            _trayLcdOverdrive = new ToolStripMenuItem("LCD Overdrive", null, (s, e) =>
             {
-                if (_switchLcdOverdrive != null) _switchLcdOverdrive.Checked = !_switchLcdOverdrive.Checked;
-            });
-            hardwareMenu.DropDownItems.AddRange([_trayWinKey, trayLcdOverdrive]);
+                if (_switchLcdOverdrive != null && _switchLcdOverdrive.Enabled)
+                    _switchLcdOverdrive.Checked = !_switchLcdOverdrive.Checked;
+            })
+            {
+                Visible = _wmi.Capabilities.SupportsLcdOverdrive,
+                Enabled = _wmi.Capabilities.SupportsLcdOverdrive,
+                Checked = _switchLcdOverdrive?.Checked ?? false
+            };
+            hardwareMenu.DropDownItems.AddRange([_trayWinKey, _trayLcdOverdrive]);
             _trayMenu.Items.Add(hardwareMenu);
 
             _trayJelliToggle = new ToolStripMenuItem("  Jelli Desktop Companion", null, (s, e) => SetJelliEnabled(!(_trayJelliToggle?.Checked ?? !_jelliFallback)))

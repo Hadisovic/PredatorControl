@@ -15,6 +15,7 @@ public partial class Form1 : IJelliBackend
     private string _cachedThrottleReasons = "None";
     private long _lastSlowJelliPollTick;
     private int _slowJelliPollInFlight;
+    private int _jelliStartGeneration;
 
     private void EnsureSlowJelliStateAsync(HardwareCapabilities capabilities, bool forceRefresh = false)
     {
@@ -56,21 +57,35 @@ public partial class Form1 : IJelliBackend
     private async Task StartJelliAsync()
     {
         if (Environment.GetCommandLineArgs().Contains("--legacy-ui")) return;
+        int gen = Interlocked.Increment(ref _jelliStartGeneration);
+        JelliHostForm? host = null;
         try
         {
-            _jelli = new JelliHostForm(this);
-            await _jelli.InitializeAsync(_overlayForm?.Visible == true);
+            host = new JelliHostForm(this);
+            _jelli = host;
+            await host.InitializeAsync(_overlayForm?.Visible == true);
+            if (gen != _jelliStartGeneration || _jelli != host || _jelliFallback || _isClosing || IsDisposed)
+            {
+                if (_jelli != host)
+                {
+                    try { host.Dispose(); } catch { }
+                }
+                return;
+            }
             Hide();
             _telemetryService?.SetPollingState(true);
             _telemetryService?.SetSensorMask(true);
-            _jelli.SetGaming(_overlayForm?.Visible == true);
+            host.SetGaming(_overlayForm?.Visible == true);
         }
         catch (Exception ex)
         {
-            if (_isClosing || IsDisposed)
+            if (gen != _jelliStartGeneration || _jelliFallback || _isClosing || IsDisposed)
             {
-                try { _jelli?.Dispose(); } catch { }
-                _jelli = null;
+                if (host != null && _jelli == host)
+                {
+                    try { host.Dispose(); } catch { }
+                    _jelli = null;
+                }
                 return;
             }
             ApplyJelliFallback(showClassicWindow: !IsHiddenStartup);
@@ -180,10 +195,6 @@ public partial class Form1 : IJelliBackend
             display.Add(Toggle("display.overdrive", "LCD overdrive", _switchLcdOverdrive));
         }
         sections.Add(new("display", "Displays", display.ToArray()));
-        _jelliActions["battery.limit"] = d => {
-            bool wanted = d.GetBoolean(); ApplyBatteryLimit(wanted);
-            if (_switchBatteryLimit.Checked != wanted) throw new InvalidOperationException("The backend could not apply the battery charge limit.");
-        };
         _jelliActions["battery.report"] = _ => BatteryHealthMonitor.OpenBatteryReport();
         _jelliActions["battery.health"] = _ => BatteryHealthMonitor.OpenBatteryReport();
 
@@ -218,13 +229,13 @@ public partial class Form1 : IJelliBackend
         rgb.Add(Button("rgb.all", "All zones", _btnAllZones));
         for (int i = 0; i < keyboardUi.ZoneCount; i++) rgb.Add(Button($"rgb.zone{i}", $"Zone {i + 1}", _btnZones[i]));
         _jelliActions["rgb.color"] = d => {
-            if (!_btnCustomColor.Enabled) throw new InvalidOperationException("This lighting effect uses firmware colors.");
+            if (_btnCustomColor == null || !_btnCustomColor.Enabled) throw new InvalidOperationException("This lighting effect uses firmware colors.");
             var text = d.GetString() ?? "";
             if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$")) throw new ArgumentException("Invalid RGB color.");
             ApplyPresetColor(ColorTranslator.FromHtml(text));
         };
         for (int i = 0; i < _btnPresetColors.Length; i++) rgb.Add(Button($"rgb.preset{i}", PresetColorNames[i], _btnPresetColors[i]));
-        rgb.Add(new("rgb.color", "Zone color", "color", ColorTranslator.ToHtml(_currentZoneColors[Math.Max(0, _selectedZone)]), _btnCustomColor.Enabled));
+        rgb.Add(new("rgb.color", "Zone color", "color", ColorTranslator.ToHtml(_currentZoneColors[Math.Clamp(_selectedZone, 0, _currentZoneColors.Length - 1)]), _btnCustomColor?.Enabled ?? false));
 
         var profiles = RgbProfileManager.LoadProfiles();
         var currentProfile = RgbProfileManager.GetActiveProfile();
@@ -305,84 +316,26 @@ public partial class Form1 : IJelliBackend
         {
             var lighting = capabilities.ChassisLighting;
             var logoControls = new List<JelliControl>();
-            ChassisLogoState CurrentLogo() => _cachedChassisLogoState ?? chassisLogoState;
-            void ApplyLogoFromJelli(bool enabled, ChassisLogoMode mode, Color color, byte brightness, byte speed)
-            {
-                if (!_wmi.Capabilities.SupportsChassisLogo)
-                    throw new InvalidOperationException("Rear logo lighting is unavailable.");
-                var result = _wmi.SetChassisLogo(enabled, mode, color, brightness, speed);
-                if (!result.Accepted)
-                    throw new InvalidOperationException(result.Message);
-                _cachedChassisLogoState = new ChassisLogoState(enabled, mode, color.R, color.G, color.B, brightness, speed);
-                _lastSlowJelliPollTick = 0;
-                if (InvokeRequired) BeginInvoke(new Action(() => UpdateChassisLogoUi()));
-                else UpdateChassisLogoUi();
-            }
-
-            _jelliActions["chassisLogo.enabled"] = d =>
-            {
-                bool enabled = d.GetBoolean();
-                var cur = CurrentLogo();
-                var mode = enabled && cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : (enabled ? cur.Mode : ChassisLogoMode.Off);
-                ApplyLogoFromJelli(enabled, mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), enabled ? Math.Max((byte)1, cur.Brightness) : (byte)0, Math.Clamp(cur.Speed, (byte)1, (byte)9));
-            };
             logoControls.Add(new("chassisLogo.enabled", "Rear logo lighting", "toggle", chassisLogoState.Enabled, !_chassisLogoBusy));
 
             var modes = lighting.SupportedModes.Count > 0
                 ? lighting.SupportedModes
                 : [ChassisLogoMode.Static, ChassisLogoMode.Breathing, ChassisLogoMode.Neon, ChassisLogoMode.Off];
-            _jelliActions["chassisLogo.mode"] = d =>
-            {
-                int raw = d.GetInt32();
-                if (!Enum.IsDefined(typeof(ChassisLogoMode), raw) || !modes.Contains((ChassisLogoMode)raw))
-                    throw new ArgumentException("Unsupported rear logo mode.");
-                var mode = (ChassisLogoMode)raw;
-                var cur = CurrentLogo();
-                bool enabled = mode != ChassisLogoMode.Off;
-                ApplyLogoFromJelli(enabled, mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), enabled ? Math.Max((byte)1, cur.Brightness) : (byte)0, Math.Clamp(cur.Speed, (byte)1, (byte)9));
-            };
             logoControls.Add(new("chassisLogo.mode", "Effect", "select", (int)chassisLogoState.Mode, !_chassisLogoBusy,
                 Choices: modes.Select(m => new JelliChoice(FormatChassisLogoModeName(m), (int)m)).ToArray()));
 
             if (lighting.SupportsColor)
             {
-                _jelliActions["chassisLogo.color"] = d =>
-                {
-                    var text = d.GetString() ?? "";
-                    if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$"))
-                        throw new ArgumentException("Invalid RGB color.");
-                    var cur = CurrentLogo();
-                    var mode = cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : cur.Mode;
-                    ApplyLogoFromJelli(true, mode, ColorTranslator.FromHtml(text), Math.Max((byte)1, cur.Brightness), Math.Clamp(cur.Speed, (byte)1, (byte)9));
-                };
                 string hex = $"#{chassisLogoState.Red:X2}{chassisLogoState.Green:X2}{chassisLogoState.Blue:X2}";
                 bool colorEnabled = !_chassisLogoBusy && chassisLogoState.Mode is not (ChassisLogoMode.Neon or ChassisLogoMode.Off);
                 logoControls.Add(new("chassisLogo.color", "Logo color", "color", hex, colorEnabled));
             }
 
             if (lighting.SupportsBrightness)
-            {
-                _jelliActions["chassisLogo.brightness"] = d =>
-                {
-                    int b = d.GetInt32();
-                    if (b < 0 || b > 100) throw new ArgumentException("Brightness outside valid range.");
-                    var cur = CurrentLogo();
-                    bool enabled = b > 0 && cur.Mode != ChassisLogoMode.Off;
-                    var mode = b > 0 && cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : (b == 0 ? ChassisLogoMode.Off : cur.Mode);
-                    ApplyLogoFromJelli(enabled, mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), (byte)b, Math.Clamp(cur.Speed, (byte)1, (byte)9));
-                };
                 logoControls.Add(new("chassisLogo.brightness", "Brightness", "range", chassisLogoState.Brightness, !_chassisLogoBusy, Min: 0, Max: 100));
-            }
 
             if (lighting.SupportsSpeed)
             {
-                _jelliActions["chassisLogo.speed"] = d =>
-                {
-                    int s = d.GetInt32();
-                    if (s < 1 || s > 9) throw new ArgumentException("Speed outside valid range.");
-                    var cur = CurrentLogo();
-                    ApplyLogoFromJelli(cur.Mode != ChassisLogoMode.Off, cur.Mode, Color.FromArgb(cur.Red, cur.Green, cur.Blue), cur.Brightness, (byte)s);
-                };
                 bool speedEnabled = !_chassisLogoBusy && chassisLogoState.Mode is ChassisLogoMode.Breathing or ChassisLogoMode.Neon;
                 logoControls.Add(new("chassisLogo.speed", "Effect speed", "range", Math.Clamp((int)chassisLogoState.Speed, 1, 9), speedEnabled, Min: 1, Max: 9));
             }
@@ -393,52 +346,13 @@ public partial class Form1 : IJelliBackend
         if (capabilities.SupportsLightbar)
         {
             var lbControls = new List<JelliControl>();
-            _jelliActions["lightbar.mode"] = d =>
-            {
-                int m = d.GetInt32();
-                if (m is < 0 or > 7) throw new ArgumentException("Unsupported lightbar mode.");
-                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
-                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
-                var res = _wmi.SetRearLightbar((byte)m, speed, brightness, 0, _lightbarColor);
-                if (!res.Accepted) throw new InvalidOperationException(res.Message);
-            };
             lbControls.Add(new("lightbar.mode", "Effect", "select", _cboLightbarMode?.SelectedIndex ?? 1, !_lightbarBusy,
                 Choices: new[] { "Off", "Static", "Breathing", "Neon", "Wave", "Shift" }.Select((lbl, idx) => new JelliChoice(lbl, idx)).ToArray()));
 
-            _jelliActions["lightbar.color"] = d =>
-            {
-                var text = d.GetString() ?? "";
-                if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$"))
-                    throw new ArgumentException("Invalid RGB color.");
-                _lightbarColor = ColorTranslator.FromHtml(text);
-                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
-                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
-                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
-                var res = _wmi.SetRearLightbar(mode, speed, brightness, 0, _lightbarColor);
-                if (!res.Accepted) throw new InvalidOperationException(res.Message);
-            };
             lbControls.Add(new("lightbar.color", "Lightbar color", "color", $"#{_lightbarColor.R:X2}{_lightbarColor.G:X2}{_lightbarColor.B:X2}", !_lightbarBusy));
 
-            _jelliActions["lightbar.brightness"] = d =>
-            {
-                int b = d.GetInt32();
-                if (b < 0 || b > 100) throw new ArgumentException("Brightness outside valid range.");
-                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
-                byte speed = (byte)(_lightbarSpeedSlider?.Value ?? 1);
-                var res = _wmi.SetRearLightbar(mode, speed, (byte)b, 0, _lightbarColor);
-                if (!res.Accepted) throw new InvalidOperationException(res.Message);
-            };
             lbControls.Add(new("lightbar.brightness", "Brightness", "range", _lightbarBrightnessSlider?.Value ?? 100, !_lightbarBusy, Min: 0, Max: 100));
 
-            _jelliActions["lightbar.speed"] = d =>
-            {
-                int s = d.GetInt32();
-                if (s < 1 || s > 9) throw new ArgumentException("Speed outside valid range.");
-                byte mode = (byte)Math.Max(1, _cboLightbarMode?.SelectedIndex ?? 1);
-                byte brightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
-                var res = _wmi.SetRearLightbar(mode, (byte)s, brightness, 0, _lightbarColor);
-                if (!res.Accepted) throw new InvalidOperationException(res.Message);
-            };
             lbControls.Add(new("lightbar.speed", "Effect speed", "range", Math.Clamp(_lightbarSpeedSlider?.Value ?? 1, 1, 9), !_lightbarBusy, Min: 1, Max: 9));
 
             sections.Add(new("lightbar", "Rear Chassis Lightbar", lbControls.ToArray()));
@@ -606,6 +520,13 @@ public partial class Form1 : IJelliBackend
         _isSyncingJelli = true;
         try
         {
+            if (enabled && Environment.GetCommandLineArgs().Contains("--legacy-ui"))
+            {
+                _jelliFallback = true;
+                if (_switchJelliEnabled != null && _switchJelliEnabled.Checked) _switchJelliEnabled.Checked = false;
+                if (_trayJelliToggle != null && _trayJelliToggle.Checked) _trayJelliToggle.Checked = false;
+                return;
+            }
             _jelliFallback = !enabled;
             SaveState("JelliEnabled", enabled ? 1 : 0);
 
@@ -630,9 +551,10 @@ public partial class Form1 : IJelliBackend
             }
             else
             {
+                Interlocked.Increment(ref _jelliStartGeneration);
                 try { _jelli?.Dispose(); } catch { }
                 _jelli = null;
-                TerminateWebView2Processes();
+                _ = Task.Run(TerminateWebView2Processes);
                 Opacity = 1;
                 ShowApp();
             }
@@ -656,6 +578,7 @@ public partial class Form1 : IJelliBackend
         try
         {
             // Session-only fallback: do not overwrite persisted JelliEnabled = 0 in registry.
+            Interlocked.Increment(ref _jelliStartGeneration);
             _jelliFallback = true;
 
             if (_switchJelliEnabled != null && _switchJelliEnabled.Checked)
@@ -666,7 +589,7 @@ public partial class Form1 : IJelliBackend
 
             try { _jelli?.Dispose(); } catch { }
             _jelli = null;
-            TerminateWebView2Processes();
+            _ = Task.Run(TerminateWebView2Processes);
             if (showClassicWindow)
             {
                 Opacity = 1;
@@ -719,12 +642,29 @@ public partial class Form1 : IJelliBackend
             EnsureSlowJelliStateAsync(_wmi.Capabilities, forceRefresh: true);
             return new { status = "unverified", message = _wmi.Capabilities.Explanation };
         }
+        if (id == "battery.limit")
+        {
+            bool wanted = data.GetBoolean();
+            var result = await ApplyBatteryLimitAsync(wanted, persistPreference: true, publishToJelli: false);
+            if (!result.Accepted) throw new InvalidOperationException(result.Message);
+            return result;
+        }
+        if (id.StartsWith("chassisLogo.", StringComparison.Ordinal))
+        {
+            return await HandleJelliChassisLogoActionAsync(id, data);
+        }
+        if (id.StartsWith("lightbar.", StringComparison.Ordinal))
+        {
+            return await HandleJelliLightbarActionAsync(id, data);
+        }
+        int usbCutoff = SelectedUsbChargingCutoff();
         var toggleCommand = id switch
         {
             "fans.coolboost" => (_switchCoolBoost, "CoolBoostEnabled", HardwareFeature.CoolBoost, (Func<bool, bool>)_wmi.SetCoolBoost),
             "display.overdrive" => (_switchLcdOverdrive, "LcdOverdrive", HardwareFeature.LcdOverdrive, (Func<bool, bool>)_wmi.SetLcdOverdrive),
             "hardware.bootsound" => (_switchBootSound, "BootSound", HardwareFeature.BootSound, (Func<bool, bool>)_wmi.SetBootSound),
-            "hardware.usbcharging" => (_switchUsbCharging, "UsbCharging", HardwareFeature.UsbCharging, (Func<bool, bool>)(v => _wmi.SetUsbCharging(v))),
+            "hardware.usbcharging" => (_switchUsbCharging, "UsbCharging", HardwareFeature.UsbCharging, (Func<bool, bool>)(v => _wmi.SetUsbCharging(v, usbCutoff))),
+            "hardware.stickykey" => (_switchStickyKey, "StickyKey", HardwareFeature.StickyKey, (Func<bool, bool>)_wmi.SetStickyKey),
             _ => ((PredatorToggle?)null, "", HardwareFeature.CoolBoost, (Func<bool, bool>)(_ => false))
         };
         if (toggleCommand.Item1 is PredatorToggle toggle)
@@ -797,6 +737,161 @@ public partial class Form1 : IJelliBackend
     void IJelliBackend.RestoreColor() => RestoreJelliColor();
     void IJelliBackend.Exit() => HandleIpcCommand("EXIT");
     internal void RestoreJelliColor() => ApplyRgbModeFromDropdown(SelectedRgbMode);
+
+    private async Task<object?> HandleJelliChassisLogoActionAsync(string id, JsonElement data)
+    {
+        var capabilities = _wmi.Capabilities;
+        if (!capabilities.SupportsChassisLogo)
+            throw new InvalidOperationException("Rear logo lighting is unavailable.");
+
+        var cur = _cachedChassisLogoState ?? new ChassisLogoState(false, ChassisLogoMode.Off, _chassisLogoColor.R, _chassisLogoColor.G, _chassisLogoColor.B, 100, 1);
+        var lighting = capabilities.ChassisLighting;
+        var modes = lighting.SupportedModes.Count > 0
+            ? lighting.SupportedModes
+            : [ChassisLogoMode.Static, ChassisLogoMode.Breathing, ChassisLogoMode.Neon, ChassisLogoMode.Off];
+
+        bool enabled;
+        ChassisLogoMode mode;
+        Color color = Color.FromArgb(cur.Red, cur.Green, cur.Blue);
+        byte brightness = cur.Brightness;
+        byte speed = Math.Clamp(cur.Speed, (byte)1, (byte)9);
+
+        switch (id)
+        {
+            case "chassisLogo.enabled":
+                enabled = data.GetBoolean();
+                mode = enabled && cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : (enabled ? cur.Mode : ChassisLogoMode.Off);
+                brightness = enabled ? Math.Max((byte)1, cur.Brightness) : (byte)0;
+                break;
+            case "chassisLogo.mode":
+            {
+                int raw = data.GetInt32();
+                if (!Enum.IsDefined(typeof(ChassisLogoMode), raw) || !modes.Contains((ChassisLogoMode)raw))
+                    throw new ArgumentException("Unsupported rear logo mode.");
+                mode = (ChassisLogoMode)raw;
+                enabled = mode != ChassisLogoMode.Off;
+                brightness = enabled ? Math.Max((byte)1, cur.Brightness) : (byte)0;
+                break;
+            }
+            case "chassisLogo.color":
+            {
+                if (!lighting.SupportsColor) throw new InvalidOperationException("Logo color is unavailable.");
+                var text = data.GetString() ?? "";
+                if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$"))
+                    throw new ArgumentException("Invalid RGB color.");
+                color = ColorTranslator.FromHtml(text);
+                mode = cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : cur.Mode;
+                enabled = true;
+                brightness = Math.Max((byte)1, cur.Brightness);
+                break;
+            }
+            case "chassisLogo.brightness":
+            {
+                if (!lighting.SupportsBrightness) throw new InvalidOperationException("Logo brightness is unavailable.");
+                int b = data.GetInt32();
+                if (b < 0 || b > 100) throw new ArgumentException("Brightness outside valid range.");
+                enabled = b > 0;
+                mode = !enabled ? ChassisLogoMode.Off : (cur.Mode == ChassisLogoMode.Off ? ChassisLogoMode.Static : cur.Mode);
+                brightness = (byte)b;
+                break;
+            }
+            case "chassisLogo.speed":
+            {
+                if (!lighting.SupportsSpeed) throw new InvalidOperationException("Logo speed is unavailable.");
+                int s = data.GetInt32();
+                if (s < 1 || s > 9) throw new ArgumentException("Speed outside valid range.");
+                enabled = cur.Mode != ChassisLogoMode.Off;
+                mode = cur.Mode;
+                speed = (byte)s;
+                break;
+            }
+            default:
+                throw new ArgumentException("Unknown or unavailable control.");
+        }
+
+        var result = await Task.Run(() => _wmi.SetChassisLogo(enabled, mode, color, brightness, speed));
+        if (!result.Accepted)
+            throw new InvalidOperationException(result.Message);
+
+        _cachedChassisLogoState = new ChassisLogoState(enabled, mode, color.R, color.G, color.B, brightness, speed);
+        _lastSlowJelliPollTick = 0;
+        if (!IsDisposed) UpdateChassisLogoUi(refreshFromHardware: false);
+        return result;
+    }
+
+    private async Task<object?> HandleJelliLightbarActionAsync(string id, JsonElement data)
+    {
+        if (!_wmi.Capabilities.SupportsLightbar)
+            throw new InvalidOperationException("Rear chassis lightbar is unavailable.");
+
+        int curMode = _cboLightbarMode?.SelectedIndex ?? 1;
+        byte curBrightness = (byte)(_lightbarBrightnessSlider?.Value ?? 100);
+        byte curSpeed = (byte)Math.Clamp(_lightbarSpeedSlider?.Value ?? 1, 1, 9);
+        Color color = _lightbarColor;
+        byte mode;
+        byte brightness = curBrightness;
+        byte speed = curSpeed;
+
+        switch (id)
+        {
+            case "lightbar.mode":
+            {
+                int m = data.GetInt32();
+                if (m is < 0 or > 5) throw new ArgumentException("Unsupported lightbar mode.");
+                mode = (byte)m;
+                break;
+            }
+            case "lightbar.color":
+            {
+                var text = data.GetString() ?? "";
+                if (!System.Text.RegularExpressions.Regex.IsMatch(text, "^#[0-9a-fA-F]{6}$"))
+                    throw new ArgumentException("Invalid RGB color.");
+                color = ColorTranslator.FromHtml(text);
+                mode = (byte)(curMode <= 0 ? 1 : curMode);
+                break;
+            }
+            case "lightbar.brightness":
+            {
+                int b = data.GetInt32();
+                if (b < 0 || b > 100) throw new ArgumentException("Brightness outside valid range.");
+                mode = b == 0 ? (byte)0 : (byte)(curMode <= 0 ? 1 : curMode);
+                brightness = (byte)b;
+                break;
+            }
+            case "lightbar.speed":
+            {
+                int s = data.GetInt32();
+                if (s < 1 || s > 9) throw new ArgumentException("Speed outside valid range.");
+                mode = (byte)Math.Clamp(curMode, 0, 5);
+                speed = (byte)s;
+                break;
+            }
+            default:
+                throw new ArgumentException("Unknown or unavailable control.");
+        }
+
+        var res = await Task.Run(() => _wmi.SetRearLightbar(mode, speed, brightness, 0, color));
+        if (!res.Accepted) throw new InvalidOperationException(res.Message);
+
+        if (!IsDisposed)
+        {
+            bool restoring = _restoringLighting;
+            _restoringLighting = true;
+            try
+            {
+                _lightbarColor = color;
+                if (_btnLightbarColor != null) _btnLightbarColor.ColorIndicator = color;
+                if (_cboLightbarMode != null && mode < _cboLightbarMode.Items.Count) _cboLightbarMode.SelectedIndex = mode;
+                if (_lightbarBrightnessSlider != null) _lightbarBrightnessSlider.Value = Math.Clamp((int)brightness, _lightbarBrightnessSlider.Minimum, _lightbarBrightnessSlider.Maximum);
+                if (_lblLightbarBrightness != null) _lblLightbarBrightness.Text = $"LIGHTBAR BRIGHTNESS: {brightness}%";
+                if (_lightbarSpeedSlider != null) _lightbarSpeedSlider.Value = Math.Clamp((int)speed, _lightbarSpeedSlider.Minimum, _lightbarSpeedSlider.Maximum);
+                if (_lblLightbarSpeed != null) _lblLightbarSpeed.Text = $"LIGHTBAR SPEED: {speed}";
+                if (_lblLightbarStatus != null && !string.IsNullOrWhiteSpace(res.Message)) _lblLightbarStatus.Text = res.Message;
+            }
+            finally { _restoringLighting = restoring; }
+        }
+        return res;
+    }
 
     private static void TerminateWebView2Processes()
     {

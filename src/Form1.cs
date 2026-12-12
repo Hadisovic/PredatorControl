@@ -463,12 +463,13 @@ namespace PredatorControlApp
                     foreach (int ms in delays)
                     {
                         await Task.Delay(ms);
-                        if (IsDisposed) break;
-                        BeginInvoke(() =>
+                        if (_isClosing || IsDisposed) break;
+                        SafeInvoke(() =>
                         {
                             try
                             {
-                                if (!IsDisposed)
+                                if (_isClosing || IsDisposed || _isGameSyncOverriding) return;
+                                if (SelectedRgbMode == 0)
                                 {
                                     string active = RgbProfileManager.GetActiveProfile();
                                     var profiles = RgbProfileManager.LoadProfiles();
@@ -479,7 +480,7 @@ namespace PredatorControlApp
                                     }
                                     else if (_rgbDropDown != null)
                                     {
-                                        ApplyRgbModeFromDropdown(SelectedRgbMode);
+                                        ApplyRgbModeFromDropdown(0);
                                     }
                                 }
                             }
@@ -526,8 +527,14 @@ namespace PredatorControlApp
                 try { _jelli?.Dispose(); } catch { }
                 try { _overlayForm?.Dispose(); } catch { }
                 try { _wmi?.RecoverAutomaticFans(); } catch { }
+                try { DebounceHelper.FlushAll(); } catch { }
                 try { _wmi?.Dispose(); } catch { }
                 try { _ipc?.Dispose(); } catch { }
+                if (_brightnessSlider?.Parent == null) try { _brightnessSlider?.Dispose(); } catch { }
+                if (_speedSlider?.Parent == null) try { _speedSlider?.Dispose(); } catch { }
+                if (_rgbDropDown?.Parent == null) try { _rgbDropDown?.Dispose(); } catch { }
+                if (_cboRgbProfiles?.Parent == null) try { _cboRgbProfiles?.Dispose(); } catch { }
+                try { _gameSyncTransitionLock.Dispose(); } catch { }
                 base.OnFormClosing(e);
             }
         }
@@ -536,12 +543,25 @@ namespace PredatorControlApp
         {
             IsShuttingDown = true;
             _isClosing = true;
-            try { _jelli?.Dispose(); } catch { }
+            void DisposeUiOwned()
+            {
+                try { _jelli?.Dispose(); } catch { }
+                try { _overlayForm?.Dispose(); } catch { }
+                try { _gameSync?.Dispose(); } catch { }
+            }
+            if (InvokeRequired && IsHandleCreated && !IsDisposed)
+            {
+                try { BeginInvoke(new Action(DisposeUiOwned)); } catch { }
+            }
+            else
+            {
+                DisposeUiOwned();
+            }
             try { _telemetryService?.Dispose(); } catch { }
             try { _predatorKeyHook?.Dispose(); } catch { }
-            try { _gameSync?.Dispose(); } catch { }
-            try { _overlayForm?.Dispose(); } catch { }
             try { NvmlGpuMonitor.Shutdown(); } catch { }
+            try { _wmi?.RecoverAutomaticFans(); } catch { }
+            try { DebounceHelper.FlushAll(); } catch { }
             try { _wmi?.Dispose(); } catch { }
             try { _ipc?.Dispose(); } catch { }
         }
@@ -667,31 +687,38 @@ namespace PredatorControlApp
         private void UpdateOptimizeCounter()
         {
             if (_lblOptimizeCounter == null || _lblOptimizeCounter.IsDisposed) return;
-            try
+            _ = Task.Run(() =>
             {
-                var (installed, disabled, running, stopped) = GetBloatwareCounts();
-                if (installed == 0)
+                try
                 {
-                    _lblOptimizeCounter.Text = "No Acer OEM services detected";
-                    _lblOptimizeCounter.ForeColor = Color.FromArgb(120, 120, 135);
+                    var (installed, disabled, running, stopped) = GetBloatwareCounts();
+                    SafeInvoke(() =>
+                    {
+                        if (_lblOptimizeCounter == null || _lblOptimizeCounter.IsDisposed) return;
+                        if (installed == 0)
+                        {
+                            _lblOptimizeCounter.Text = "No Acer OEM services detected";
+                            _lblOptimizeCounter.ForeColor = Color.FromArgb(120, 120, 135);
+                        }
+                        else if (disabled == installed && running == 0)
+                        {
+                            _lblOptimizeCounter.Text = $"{disabled} of {installed} bloatware services disabled & stopped";
+                            _lblOptimizeCounter.ForeColor = Color.FromArgb(0, 230, 180);
+                        }
+                        else if (disabled == 0 && running == installed)
+                        {
+                            _lblOptimizeCounter.Text = $"0 of {installed} bloatware services disabled (all {running} running)";
+                            _lblOptimizeCounter.ForeColor = Color.FromArgb(120, 120, 135);
+                        }
+                        else
+                        {
+                            _lblOptimizeCounter.Text = $"{disabled} of {installed} disabled ({running} running, {stopped} stopped)";
+                            _lblOptimizeCounter.ForeColor = Color.FromArgb(255, 189, 46);
+                        }
+                    });
                 }
-                else if (disabled == installed && running == 0)
-                {
-                    _lblOptimizeCounter.Text = $"{disabled} of {installed} bloatware services disabled & stopped";
-                    _lblOptimizeCounter.ForeColor = Color.FromArgb(0, 230, 180);
-                }
-                else if (disabled == 0 && running == installed)
-                {
-                    _lblOptimizeCounter.Text = $"0 of {installed} bloatware services disabled (all {running} running)";
-                    _lblOptimizeCounter.ForeColor = Color.FromArgb(120, 120, 135);
-                }
-                else
-                {
-                    _lblOptimizeCounter.Text = $"{disabled} of {installed} disabled ({running} running, {stopped} stopped)";
-                    _lblOptimizeCounter.ForeColor = Color.FromArgb(255, 189, 46);
-                }
-            }
-            catch { }
+                catch { }
+            });
         }
 
         private void OptimizeAcerServices()
@@ -830,11 +857,20 @@ namespace PredatorControlApp
             if (_btnOverlayComplete != null) _btnOverlayComplete.IsActive = mode == OverlayMode.Complete;
         }
 
+        private bool _overlaySettingsOpen;
+
         private void OpenOverlaySettings()
         {
-            using var settingsDlg = new OverlaySettingsForm(EnsureOverlayForm(), SetOverlayVisible);
-            settingsDlg.ShowDialog(this);
-            UpdateOverlayUI();
+            if (_overlaySettingsOpen || IsDisposed) return;
+            _overlaySettingsOpen = true;
+            try
+            {
+                using var settingsDlg = new OverlaySettingsForm(EnsureOverlayForm(), SetOverlayVisible);
+                IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
+                settingsDlg.ShowDialog(owner);
+                if (!IsDisposed) UpdateOverlayUI();
+            }
+            finally { _overlaySettingsOpen = false; }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -968,8 +1004,9 @@ namespace PredatorControlApp
                 Program.TrimWorkingSet(forceGc: false);
                 return;
             }
-            _telemetryService?.SetPollingState(false);
-            _telemetryService?.SetSensorMask(false);
+            bool keepThermalPolling = GetCurrentFanByte() == 0x03;
+            _telemetryService?.SetPollingState(keepThermalPolling);
+            _telemetryService?.SetSensorMask(keepThermalPolling);
             Program.TrimWorkingSet(forceGc: false);
         }
 

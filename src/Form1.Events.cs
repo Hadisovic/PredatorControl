@@ -13,7 +13,7 @@ namespace PredatorControlApp
     {
         #region Display Control
 
-        private void ApplyDisplayMode(int hz, PredatorButton? btn)
+        private void ApplyDisplayMode(int hz, PredatorButton? btn, bool persistPreference = true)
         {
             if (!DisplayCcdController.SetRefreshRate(hz, _internalDisplayGdiName)) return;
 
@@ -21,15 +21,18 @@ namespace PredatorControlApp
             HighlightBtn(btn, ref _activeDisplayBtn);
             var targetTray = (hz <= 60 || _trayDisplayMax == null) ? _trayDisplay60 : _trayDisplayMax;
             CheckTrayItem(targetTray, _trayDisplay60, _trayDisplayMax);
-            SaveState("DisplayHz", hz);
+            if (persistPreference && !_isGameSyncOverriding) SaveState("DisplayHz", hz);
         }
 
         #endregion
 
         #region GPU Working Mode (MUX Switch)
 
+        private bool _gpuModeBusy;
+
         private async void ApplyGpuMode(int mode, PredatorButton btn, string modeName)
         {
+            if (_gpuModeBusy || _isClosing || IsDisposed) return;
             if (!_wmi.Capabilities.SupportsGpuMux || mode is < 0 or > 2 || (_wmi.Capabilities.GpuModeMask & (1 << mode)) == 0) return;
             if (_currentGpuMode == mode)
             {
@@ -38,58 +41,68 @@ namespace PredatorControlApp
                 return;
             }
 
-            var result = MessageBox.Show(
-                $"Switching GPU Working Mode to {modeName} requires a system restart for hardware firmware changes to take effect.\n\nWould you like to apply this setting and restart your computer now?",
-                "Predator Control - GPU Mode Switch",
-                MessageBoxButtons.YesNoCancel,
-                MessageBoxIcon.Question);
-
-            if (result == DialogResult.Cancel)
-                return;
-
-            bool success = await _wmi.SetGpuModeAsync(mode);
-            if (!success)
+            _gpuModeBusy = true;
+            try
             {
-                MessageBox.Show("Failed to apply GPU mode. Ensure Acer Agent Service is running.", "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
-            }
+                IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
+                var result = MessageBox.Show(
+                    owner,
+                    $"Switching GPU Working Mode to {modeName} requires a system restart for hardware firmware changes to take effect.\n\nWould you like to apply this setting and restart your computer now?",
+                    "Predator Control - GPU Mode Switch",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
 
-            _currentGpuMode = mode;
-            HighlightBtn(btn, ref _activeGpuModeBtn);
-            SaveState("GpuMode", mode);
+                if (result == DialogResult.Cancel)
+                    return;
 
-            ToolStripMenuItem? trayItem = mode switch
-            {
-                AcerAgentClient.GPU_MODE_OPTIMUS => _trayGpuOptimus,
-                AcerAgentClient.GPU_MODE_DISCRETE => _trayGpuDiscrete,
-                AcerAgentClient.GPU_MODE_AUTO => _trayGpuAuto,
-                _ => null
-            };
-            if (trayItem != null)
-                CheckTrayItem(trayItem, _trayGpuOptimus, _trayGpuDiscrete, _trayGpuAuto);
-
-            if (result == DialogResult.Yes)
-            {
-                try
+                bool success = await _wmi.SetGpuModeAsync(mode);
+                if (IsDisposed) return;
+                if (!success)
                 {
-                    Process.Start(new ProcessStartInfo
+                    MessageBox.Show(owner, "Failed to apply GPU mode. Ensure Acer Agent Service is running.", "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                _currentGpuMode = mode;
+                HighlightBtn(btn, ref _activeGpuModeBtn);
+                SaveState("GpuMode", mode);
+
+                ToolStripMenuItem? trayItem = mode switch
+                {
+                    AcerAgentClient.GPU_MODE_OPTIMUS => _trayGpuOptimus,
+                    AcerAgentClient.GPU_MODE_DISCRETE => _trayGpuDiscrete,
+                    AcerAgentClient.GPU_MODE_AUTO => _trayGpuAuto,
+                    _ => null
+                };
+                if (trayItem != null)
+                    CheckTrayItem(trayItem, _trayGpuOptimus, _trayGpuDiscrete, _trayGpuAuto);
+
+                if (result == DialogResult.Yes)
+                {
+                    try
                     {
-                        FileName = SecureLaunch.System32("shutdown.exe"),
-                        Arguments = "/r /t 5 /c \"Predator Control is restarting the computer to apply GPU MUX switch changes.\"",
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    });
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = SecureLaunch.System32("shutdown.exe"),
+                            Arguments = "/r /t 5 /c \"Predator Control is restarting the computer to apply GPU MUX switch changes.\"",
+                            CreateNoWindow = true,
+                            UseShellExecute = false
+                        });
+                    }
+                    catch { }
                 }
-                catch { }
-            }
-            else
-            {
-                if (_lblGpuRestartNotice != null)
+                else
                 {
-                    _lblGpuRestartNotice.Text = $"Pending restart: {modeName} will be active on next boot";
-                    _lblGpuRestartNotice.ForeColor = Color.FromArgb(255, 180, 50);
+                    if (_lblGpuRestartNotice != null)
+                    {
+                        _lblGpuRestartNotice.Text = $"Pending restart: {modeName} will be active on next boot";
+                        _lblGpuRestartNotice.ForeColor = Color.FromArgb(255, 180, 50);
+                    }
+                    _jelli?.PublishState();
                 }
             }
+            catch (Exception ex) { if (!IsDisposed) Program.Report(ex, false); }
+            finally { _gpuModeBusy = false; }
         }
 
         #endregion
@@ -172,7 +185,7 @@ namespace PredatorControlApp
                 // Persist only after the backend accepted the operation (and confirmed it
                 // when the selected protocol promises readback). A failed Turbo attempt
                 // must not leave the next startup trying to restore a mode that never stuck.
-                if (persistPreference) SaveState("Power", mode);
+                if (persistPreference && !_isGameSyncOverriding) SaveState("Power", mode);
 
                 if (autoCoolBoost && seq == Volatile.Read(ref _powerRequestSeq))
                 {
@@ -212,7 +225,7 @@ namespace PredatorControlApp
                     break;
                 case 2:
                     bool ac = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
-                    var fastest = _wmi.Capabilities.PowerModes.LastOrDefault(m => ac ? m.OnAc : m.OnBattery);
+                    var fastest = _wmi.Capabilities.PowerModes.LastOrDefault(m => _wmi.Capabilities.AllowsPower(m.Value, ac));
                     if (fastest != null) ApplyPowerMode(fastest.Value, PowerByteToBtn(fastest.Value), true);
                     break;
                 default:
@@ -268,7 +281,7 @@ namespace PredatorControlApp
             }
         }
 
-        private void ApplyFanMode(byte mode, PredatorButton btn)
+        private void ApplyFanMode(byte mode, PredatorButton btn, bool persistPreference = true, Action? afterBehavior = null)
         {
             HardwareFeature feature = mode == 1 ? HardwareFeature.FanAuto : mode == 2 ? HardwareFeature.FanMax : HardwareFeature.FanManual;
             if (!_wmi.Capabilities.CanWrite(feature))
@@ -283,7 +296,7 @@ namespace PredatorControlApp
 
             // Optimistic zero-lag UI update on the UI thread (<1ms)
             HighlightBtn(btn, ref _activeFanBtn);
-            SaveState("Fan", mode);
+            if (persistPreference && !_isGameSyncOverriding) SaveState("Fan", mode);
 
             _lblFanStatus.Text = mode switch
             {
@@ -347,6 +360,8 @@ namespace PredatorControlApp
                     });
                     return;
                 }
+                if (afterBehavior != null && seq == Volatile.Read(ref _fanRequestSeq))
+                    afterBehavior();
                 SafeInvoke(() => _jelli?.PublishState());
             });
         }
@@ -368,22 +383,24 @@ namespace PredatorControlApp
 
             _fanCurveForm.ApplyClicked += (s, args) =>
             {
-                _cpuCurvePoints = args.CpuPoints;
-                _gpuCurvePoints = args.GpuPoints;
-
-                int cpuSpeed = _fanCurveForm!.InterpolateCpuSpeed(_cpuTemp ?? 0);
-                int gpuSpeed = _fanCurveForm!.InterpolateGpuSpeed(_gpuTemp ?? 0);
+                int floor = FanCurveSafety.FloorSpeed(_cpuTemp, _gpuTemp);
+                int cpuMin = _cpuFanSlider?.Minimum ?? 10, cpuMax = _cpuFanSlider?.Maximum ?? 100;
+                int gpuMin = _gpuFanSlider?.Minimum ?? 10, gpuMax = _gpuFanSlider?.Maximum ?? 100;
+                int cpuSpeed = Math.Clamp(Math.Max(_fanCurveForm!.InterpolateCpuSpeed(_cpuTemp ?? 0), floor), cpuMin, cpuMax);
+                int gpuSpeed = Math.Clamp(Math.Max(_fanCurveForm!.InterpolateGpuSpeed(_gpuTemp ?? 0), floor), gpuMin, gpuMax);
 
                 args.Success = _wmi.SetFanSpeed((byte)cpuSpeed, (byte)gpuSpeed);
 
                 if (args.Success)
                 {
+                    _cpuCurvePoints = args.CpuPoints;
+                    _gpuCurvePoints = args.GpuPoints;
                     _fanCurveEnabled = true;
                     _lastCurveCpuSpeed = cpuSpeed;
                     _lastCurveGpuSpeed = gpuSpeed;
 
-                    if (_cpuFanSlider != null) _cpuFanSlider.Value = Math.Clamp(cpuSpeed, _cpuFanSlider.Minimum, _cpuFanSlider.Maximum);
-                    if (_gpuFanSlider != null) _gpuFanSlider.Value = Math.Clamp(gpuSpeed, _gpuFanSlider.Minimum, _gpuFanSlider.Maximum);
+                    if (_cpuFanSlider != null) _cpuFanSlider.Value = cpuSpeed;
+                    if (_gpuFanSlider != null) _gpuFanSlider.Value = gpuSpeed;
                     if (_lblCpuFanSpeedHdr != null) _lblCpuFanSpeedHdr.Text = $"CPU FAN: {cpuSpeed}%";
                     if (_lblGpuFanSpeedHdr != null) _lblGpuFanSpeedHdr.Text = $"GPU FAN: {gpuSpeed}%";
 
@@ -393,39 +410,78 @@ namespace PredatorControlApp
                 }
             };
 
-            _fanCurveForm.FormClosed += (s, e) => _fanCurveForm = null;
-            _fanCurveForm.Show(this);
+            _fanCurveForm.FormClosed += (s, e) =>
+            {
+                _fanCurveForm = null;
+                if (!_fanCurveEnabled && GetCurrentFanByte() == 0x03 && !IsDisposed)
+                {
+                    if (_btnFixedSpeed != null) HighlightBtn(_btnFixedSpeed, ref _activeCustomSubBtn);
+                    if (_cpuFanSlider != null) _cpuFanSlider.Enabled = true;
+                    if (_gpuFanSlider != null) _gpuFanSlider.Enabled = true;
+                    if (_auxFanSlider != null) _auxFanSlider.Enabled = _wmi.HasAuxFan;
+                }
+            };
+            IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
+            _fanCurveForm.Show(owner);
         }
 
         #endregion
 
         #region Battery Limit & Diagnostics
 
-        private void ApplyBatteryLimit(bool limit)
+        private void ApplyBatteryLimit(bool limit, bool persistPreference = true)
+            => _ = ApplyBatteryLimitAsync(limit, persistPreference);
+
+        private async Task<HardwareOperationResult> ApplyBatteryLimitAsync(bool limit, bool persistPreference = true, bool publishToJelli = true)
         {
-            if (_isUpdatingBattery || _loadingPreferences || !_wmi.Capabilities.SupportsBatteryControl) return;
+            if (_isUpdatingBattery || _loadingPreferences || !_wmi.Capabilities.SupportsBatteryControl)
+                return new HardwareOperationResult("failed", "Battery charge limit is unavailable or busy.");
             _isUpdatingBattery = true;
+            if (_switchBatteryLimit != null && !_switchBatteryLimit.IsDisposed)
+                _switchBatteryLimit.Enabled = false;
 
             try
             {
-                if (_wmi.SetBatteryChargeLimit(limit))
+                var result = await Task.Run(() =>
                 {
-                    if (_switchBatteryLimit.Checked != limit)
+                    lock (HardwareWriteGate.CommandLock)
+                    {
+                        if (!_wmi.Capabilities.SupportsBatteryControl)
+                            return new HardwareOperationResult("failed", "Battery charge limit is unavailable.");
+                        bool ok = _wmi.SetBatteryChargeLimit(limit);
+                        return _wmi.LastOperation ?? new HardwareOperationResult(
+                            ok ? "unverified" : "failed",
+                            ok ? "Battery charge limit updated." : "The backend could not apply the battery charge limit.");
+                    }
+                });
+                if (IsDisposed) return result;
+
+                if (result.Accepted)
+                {
+                    if (_switchBatteryLimit != null && _switchBatteryLimit.Checked != limit)
                         _switchBatteryLimit.Checked = limit;
 
-                    _lblBatteryStatus.Text = limit ? "Limit to 80% (Health)" : "Full Charge (100%)";
+                    if (_lblBatteryStatus != null)
+                        _lblBatteryStatus.Text = limit ? "Limit to 80% (Health)" : "Full Charge (100%)";
                     CheckTrayItem(limit ? _trayBatteryLimit80 : _trayBatteryLimit100, _trayBatteryLimit80, _trayBatteryLimit100);
-                    SaveState("BatteryLimit", limit ? 1 : 0);
+                    if (persistPreference && !_isGameSyncOverriding)
+                        SaveState("BatteryLimit", limit ? 1 : 0);
                 }
                 else
                 {
-                    _switchBatteryLimit.Checked = _wmi.Capabilities.BatteryLimitEnabled ?? false;
-                    _lblBatteryStatus.Text = _wmi.LastOperation?.Message ?? "Charge-limit state N/A";
+                    if (_switchBatteryLimit != null)
+                        _switchBatteryLimit.Checked = _wmi.Capabilities.BatteryLimitEnabled ?? false;
+                    if (_lblBatteryStatus != null)
+                        _lblBatteryStatus.Text = result.Message ?? "Charge-limit state N/A";
                 }
+                if (publishToJelli) _jelli?.PublishState();
+                return result;
             }
             finally
             {
                 _isUpdatingBattery = false;
+                if (!IsDisposed && _switchBatteryLimit != null && !_switchBatteryLimit.IsDisposed)
+                    _switchBatteryLimit.Enabled = _wmi.Capabilities.SupportsBatteryControl;
             }
         }
 
@@ -520,23 +576,25 @@ namespace PredatorControlApp
                     if (_btnAllZones != null)
                         _btnAllZones.ColorIndicator = c;
 
-                    _wmi.SetKeyboardColor(c, 0);
+                    _ = Task.Run(() => _wmi.SetKeyboardColor(c, 0));
                 }
                 else if (keyboardUi.AllowsZone(_selectedZone))
                 {
-                    _currentZoneColors[_selectedZone] = c;
-                    if (_btnZones[_selectedZone] != null)
-                        _btnZones[_selectedZone].ColorIndicator = c;
+                    int zone = _selectedZone;
+                    _currentZoneColors[zone] = c;
+                    if (_btnZones[zone] != null)
+                        _btnZones[zone].ColorIndicator = c;
 
-                    SaveState($"ZoneColor_{_selectedZone}", c.ToArgb());
-                    _wmi.SetSingleZoneColor(_selectedZone, c, 0);
+                    SaveState($"ZoneColor_{zone}", c.ToArgb());
+                    _ = Task.Run(() => _wmi.SetSingleZoneColor(zone, c, 0));
                 }
             }
             else // Animated modes (Breathing, Shifting, Zoom, Meteor, Twinkling)
             {
                 byte bright = (byte)_brightnessSlider.Value;
                 byte speed = GetMappedSpeed();
-                _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, (byte)_wmi.Direction);
+                byte dir = (byte)_wmi.Direction;
+                _ = Task.Run(() => _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, dir));
             }
 
             if (wasUnsupported && SelectedRgbMode != 0)
@@ -606,24 +664,26 @@ namespace PredatorControlApp
 
             if (mode == 8) // Off
             {
-                _wmi.SetKeyboardOff();
                 _speedSlider.Enabled = false;
+                _ = Task.Run(() => _wmi.SetKeyboardOff());
             }
             else if (mode == 0) // Static
             {
                 _speedSlider.Enabled = false;
-                _wmi.Set4ZoneColors(_currentZoneColors.Take(keyboardUi.ZoneCount).ToArray(), 0, bright, speed);
+                var zoneColors = _currentZoneColors.Take(keyboardUi.ZoneCount).ToArray();
+                _ = Task.Run(() => _wmi.Set4ZoneColors(zoneColors, 0, bright, speed));
             }
             else if (mode == 2 || mode == 3) // Neon (2), Wave (3) - fixed firmware rainbow animations
             {
                 _speedSlider.Enabled = keyboardUi.EffectSpeed;
-                _wmi.SetRgbMode(mode, _wmi.LastR, _wmi.LastG, _wmi.LastB, bright, speed, 0);
+                byte r = _wmi.LastR, g = _wmi.LastG, b = _wmi.LastB;
+                _ = Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0));
             }
             else // Breathing (1), Shifting (4), Zoom (5), Meteor (6), Twinkling (7) - custom colors supported
             {
                 _speedSlider.Enabled = keyboardUi.EffectSpeed;
                 Color c = _colorPicker.Color;
-                _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, 0);
+                _ = Task.Run(() => _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, 0));
             }
 
             if (SelectedRgbMode != mode)
@@ -700,7 +760,8 @@ namespace PredatorControlApp
 
                 byte bright = (byte)(_brightnessSlider?.Value ?? 100);
                 byte speed = _speedSlider != null ? GetMappedSpeed() : (byte)5;
-                _wmi?.Set4ZoneColors(_currentZoneColors.Take(keyboardUi.ZoneCount).ToArray(), 0, bright, speed);
+                var zoneColors = _currentZoneColors.Take(keyboardUi.ZoneCount).ToArray();
+                _ = Task.Run(() => _wmi?.Set4ZoneColors(zoneColors, 0, bright, speed));
                 RgbProfileManager.SetActiveProfile(profile.Name);
             }
             finally
@@ -847,14 +908,16 @@ namespace PredatorControlApp
             _updateCheckRunning = true;
             _btnCheckUpdates.Enabled = false;
 
+            IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
             try
             {
                 var info = await Updater.CheckAsync();
 
                 if (info == null)
                 {
-                    MessageBox.Show(this, $"You're on the latest version (v{Updater.CurrentText}).",
-                        "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (!IsDisposed)
+                        MessageBox.Show(owner, $"You're on the latest version (v{Updater.CurrentText}).",
+                            "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
@@ -862,8 +925,9 @@ namespace PredatorControlApp
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"Could not check for updates:\n{ex.Message}",
-                    "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (!IsDisposed)
+                    MessageBox.Show(owner, $"Could not check for updates:\n{ex.Message}",
+                        "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
@@ -874,14 +938,15 @@ namespace PredatorControlApp
 
         private async Task PromptUpdateAsync(UpdateInfo info)
         {
+            IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
             if (Updater.UseSetupForUpdates)
             {
-                if (MessageBox.Show(this, $"Version {info.Version.ToString(3)} is available. Open the release page to download Predator Control Setup?",
+                if (MessageBox.Show(owner, $"Version {info.Version.ToString(3)} is available. Open the release page to download Predator Control Setup?",
                     "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.ReleasesPage) { UseShellExecute = true });
                 return;
             }
-            bool accepted = Updater.ShowNotes(this, "Update available",
+            bool accepted = Updater.ShowNotes(owner, "Update available",
                 $"Version {info.Version.ToString(3)} is available \u2014 you have v{Updater.CurrentText}",
                 info.Notes, confirm: true);
 
@@ -900,7 +965,7 @@ namespace PredatorControlApp
             {
                 _btnCheckUpdates.Enabled = true;
                 _btnCheckUpdates.Text = $"\u2B07  Check for Updates  (v{Updater.CurrentText})";
-                MessageBox.Show(this, $"Update failed:\n{ex.Message}",
+                MessageBox.Show(owner, $"Update failed:\n{ex.Message}",
                     "Predator Control", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }

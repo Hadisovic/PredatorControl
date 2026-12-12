@@ -28,7 +28,7 @@ internal static class SecureLaunch
         FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
         (FileSystemRights)0x10000000 | (FileSystemRights)0x40000000; // GenericAll | GenericWrite
     private const FileSystemRights AncestorWrite = FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | (FileSystemRights)0x10000000; // GenericAll
 
     // A volume root cannot itself be deleted or renamed. Rights to delete its children
     // or change its ACL still matter, including on Windows Sandbox's system volume.
@@ -36,7 +36,7 @@ internal static class SecureLaunch
         directory.Parent == null ? AncestorWrite & ~FileSystemRights.Delete : AncestorWrite;
 
     private static bool IsTrusted(SecurityIdentifier? sid) =>
-        sid != null && (sid.Equals(LocalSystem) || sid.Equals(Admins) || sid.Equals(TrustedInstaller) || sid.Equals(CreatorOwner));
+        sid != null && (sid.Equals(LocalSystem) || sid.Equals(Admins) || sid.Equals(TrustedInstaller));
 
     internal static bool IsSystemOwnedDirectory(string path)
     {

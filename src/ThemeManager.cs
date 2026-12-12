@@ -83,7 +83,8 @@ namespace PredatorControlApp
             TrackBg = Color.FromArgb(35, 35, 40)
         };
 
-        private static ThemePalette _current = PredatorTeal;
+        private static volatile ThemePalette _current = PredatorTeal;
+        private static volatile bool _hasSavedTheme;
         public static ThemePalette Current => _current;
 
         public static event Action? ThemeChanged;
@@ -95,6 +96,7 @@ namespace PredatorControlApp
 
         public static void SetTheme(ThemeMode mode)
         {
+            _hasSavedTheme = true;
             _current = mode switch
             {
                 ThemeMode.NitroCrimson => NitroCrimson,
@@ -106,6 +108,17 @@ namespace PredatorControlApp
             ThemeChanged?.Invoke();
         }
 
+        internal static void ApplyChassisDefault(AcerChassisFamily family)
+        {
+            if (_hasSavedTheme) return;
+            var target = family == AcerChassisFamily.Nitro ? NitroCrimson : PredatorTeal;
+            if (!ReferenceEquals(_current, target))
+            {
+                _current = target;
+                ThemeChanged?.Invoke();
+            }
+        }
+
         private static void LoadSavedTheme()
         {
             try
@@ -113,6 +126,7 @@ namespace PredatorControlApp
                 using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\PredatorControl");
                 if (key?.GetValue("Theme") is int val)
                 {
+                    _hasSavedTheme = true;
                     _current = (ThemeMode)val switch
                     {
                         ThemeMode.NitroCrimson => NitroCrimson,
@@ -124,22 +138,7 @@ namespace PredatorControlApp
             }
             catch { }
 
-            // If no preference saved, adapt default theme based on detected chassis
-            try
-            {
-                if (WmiController.GetSystemIdentity().ChassisFamily == AcerChassisFamily.Nitro)
-                {
-                    _current = NitroCrimson;
-                }
-                else
-                {
-                    _current = PredatorTeal;
-                }
-            }
-            catch
-            {
-                _current = PredatorTeal;
-            }
+            _current = PredatorTeal;
         }
 
         private static void SaveTheme(ThemeMode mode)

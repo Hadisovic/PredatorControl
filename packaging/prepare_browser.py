@@ -15,7 +15,9 @@ with zipfile.ZipFile(output / 'Browser.zip', 'w', zipfile.ZIP_DEFLATED, compress
         if not path.is_file():
             continue
         name = path.relative_to(source).as_posix()
-        files.append({'Path': name, 'Length': path.stat().st_size, 'Sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()})
+        with path.open('rb') as f:
+            digest = hashlib.file_digest(f, 'sha256').hexdigest()
+        files.append({'Path': name, 'Length': path.stat().st_size, 'Sha256': digest})
         archive.write(path, name)
 (output / 'Browser.manifest.json').write_text(json.dumps({'Version': '156.0.4314.58', 'Files': files}, separators=(',', ':')), encoding='utf-8')
 print(f'Packaged {len(files)} runtime files')

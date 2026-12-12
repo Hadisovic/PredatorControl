@@ -32,8 +32,11 @@ namespace PredatorControlApp
                         GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                         GC.WaitForPendingFinalizers();
                     }
-                    using var proc = Process.GetCurrentProcess();
-                    EmptyWorkingSet(proc.Handle);
+                    if (!PredatorKeyHook.IsLowLevelHookActive)
+                    {
+                        using var proc = Process.GetCurrentProcess();
+                        EmptyWorkingSet(proc.Handle);
+                    }
                 }
                 catch { }
             });
@@ -192,11 +195,14 @@ namespace PredatorControlApp
                         case "--package-install-startup":
                         case "--package-install-manual":
                             StartupInstallation.InstallRunningImage();
-                            if (!Form1.SetStartupEnabled(args[0] == "--package-install-startup"))
+                            if (!Form1.SetStartupEnabled(args[0] == "--package-install-startup", createShortcut: false))
                                 Environment.ExitCode = 21;
                             break;
                         case "--package-stop":
-                            using (StartupInstallation.StopRunningInstance()) { }
+                            using (var gate = StartupInstallation.StopRunningInstance())
+                            {
+                                try { gate.ReleaseMutex(); } catch { }
+                            }
                             break;
                         case "--package-prune":
                             Environment.ExitCode = InstallationCleanup.Run(uninstall: false) ? 0 : 23;
@@ -208,12 +214,16 @@ namespace PredatorControlApp
                         case "--package-uninstall-full":
                             if (!SecureLaunch.IsAdminOnly(Environment.ProcessPath!))
                                 throw new IOException("The installed executable is not protected.");
-                            using (StartupInstallation.StopRunningInstance())
+                            using (var gate = StartupInstallation.StopRunningInstance())
                             {
-                                if (!Form1.CleanUninstall())
-                                    throw new IOException("Startup cleanup could not be verified.");
-                                if (args[0] == "--package-uninstall-full")
-                                    Environment.ExitCode = InstallationCleanup.Run(uninstall: true) ? 0 : 23;
+                                try
+                                {
+                                    if (!Form1.CleanUninstall())
+                                        throw new IOException("Startup cleanup could not be verified.");
+                                    if (args[0] == "--package-uninstall-full")
+                                        Environment.ExitCode = InstallationCleanup.Run(uninstall: true) ? 0 : 23;
+                                }
+                                finally { try { gate.ReleaseMutex(); } catch { } }
                             }
                             break;
                         default: throw new ArgumentException("Unknown package command.");
@@ -260,18 +270,18 @@ namespace PredatorControlApp
                 Environment.ExitCode = success ? 0 : 1;
                 return;
             }
-            // Enforce High Process Priority Class for responsive background fan/RGB polling and zero latency during heavy gaming
+            // Use Normal process priority so background polling never starves foreground or input threads
             try
             {
                 using var currentProc = System.Diagnostics.Process.GetCurrentProcess();
-                currentProc.PriorityClass = System.Diagnostics.ProcessPriorityClass.High;
+                currentProc.PriorityClass = System.Diagnostics.ProcessPriorityClass.Normal;
             }
             catch { }
 
             if (args.Length > 0 && args[0].Equals("--boot-limit", StringComparison.OrdinalIgnoreCase))
             {
-                using var bootLock = SingleInstanceIpc.TryAcquireHardwareLock();
-                if (bootLock == null) return; // The GUI already restores the supported battery preference.
+                using var bootLock = SingleInstanceIpc.TryAcquireHardwareLock(SingleInstanceIpc.BootLimitMutexName);
+                if (bootLock == null) return; // Another boot-limit instance is already running.
                 try { ApplyHardwarePreferences(batteryOnly: true); }
                 finally { bootLock.ReleaseMutex(); }
                 return;
@@ -301,27 +311,29 @@ namespace PredatorControlApp
             };
 
             SynchronizationContext? syncContext = null;
+            var ipcLock = new object();
+            var pendingIpcCommands = new Queue<string>();
+            bool uiReady = false;
+            bool exitRequested = false;
 
             // Single-Instance Named Pipe IPC:
             // If another instance is running, signal it to toggle/show and terminate immediately.
             bool isPrimary = SingleInstanceIpc.TryAcquireOrSignal("TOGGLE", cmd =>
             {
-                if (syncContext != null)
+                lock (ipcLock)
                 {
-                    syncContext.Post(_ =>
+                    if (!uiReady)
                     {
-                        try { form?.HandleIpcCommand(cmd); } catch { }
-                    }, null);
-                }
-                else if (form != null && !form.IsDisposed)
-                {
-                    try
-                    {
-                        if (form.IsHandleCreated) form.BeginInvoke(() => form.HandleIpcCommand(cmd));
-                        else form.HandleIpcCommand(cmd);
+                        if (cmd is "EXIT" or "QUIT") exitRequested = true;
+                        else pendingIpcCommands.Enqueue(cmd);
+                        return;
                     }
-                    catch { }
                 }
+
+                syncContext?.Post(_ =>
+                {
+                    try { if (form != null && !form.IsDisposed) form.HandleIpcCommand(cmd); } catch { }
+                }, null);
             }, out var ipc);
 
             if (!isPrimary)
@@ -332,18 +344,55 @@ namespace PredatorControlApp
             // Only the primary instance writes hardware state (secondary IPC launches exit above).
             // Preferences are restored by Form1 after capability resolution.
 
+            WmiController? hardware = null;
             try
             {
-                var hardware = new WmiController();
+                hardware = new WmiController();
                 // Read-only discovery runs on a worker before a UI is constructed; telemetry reuses its snapshot.
                 Task.Run(() => hardware.Capabilities).GetAwaiter().GetResult();
                 form = new Form1(ipc, hardware);
                 _ = form.Handle;
                 syncContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+
+                List<string>? toReplay = null;
+                bool shouldExit;
+                lock (ipcLock)
+                {
+                    shouldExit = exitRequested;
+                    if (!shouldExit)
+                    {
+                        uiReady = true;
+                        if (pendingIpcCommands.Count > 0)
+                        {
+                            toReplay = new List<string>(pendingIpcCommands);
+                            pendingIpcCommands.Clear();
+                        }
+                    }
+                }
+
+                if (shouldExit)
+                {
+                    form.Dispose();
+                    hardware.Dispose();
+                    ipc?.Dispose();
+                    return;
+                }
+
+                if (toReplay != null)
+                {
+                    syncContext.Post(_ =>
+                    {
+                        foreach (var c in toReplay)
+                        {
+                            try { if (form != null && !form.IsDisposed) form.HandleIpcCommand(c); } catch { }
+                        }
+                    }, null);
+                }
             }
             catch (Exception ex)
             {
                 Report(ex, true);
+                hardware?.Dispose();
                 ipc?.Dispose();
                 return;
             }
@@ -354,8 +403,8 @@ namespace PredatorControlApp
             }
             finally
             {
-                ipc?.Dispose();
                 DebounceHelper.FlushAll();
+                ipc?.Dispose();
             }
         }
     }

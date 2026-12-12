@@ -37,12 +37,16 @@ internal static class SafeFile
     private static extern uint RtlNtStatusToDosError(int status);
     [DllImport("ntdll.dll")]
     private static extern int NtSetInformationFile(SafeFileHandle file, out IoStatus status, byte[] data, uint length, int kind);
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryDirectoryFile(SafeFileHandle fileHandle, IntPtr eventHandle, IntPtr apcRoutine,
+        IntPtr apcContext, out IoStatus ioStatusBlock, byte[] fileInformation, uint length, int fileInformationClass,
+        [MarshalAs(UnmanagedType.U1)] bool returnSingleEntry, IntPtr fileName, [MarshalAs(UnmanagedType.U1)] bool restartScan);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, byte[] data, uint length);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
 
-    private static SafeFileHandle Open(string name, SafeFileHandle? parent, bool directory, bool create, bool write = false, bool delete = false)
+    private static SafeFileHandle Open(string name, SafeFileHandle? parent, bool directory, bool create, bool write = false, bool delete = false, bool allowReparse = false)
     {
         IntPtr text = Marshal.StringToHGlobalUni(name);
         IntPtr unicode = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeString>());
@@ -54,18 +58,19 @@ internal static class SafeFile
             var attributes = new ObjectAttributes { Length = Marshal.SizeOf<ObjectAttributes>(), ObjectName = unicode,
                 RootDirectory = parent?.DangerousGetHandle() ?? IntPtr.Zero, Attributes = 0x40 | 0x1000 }; // CASE_INSENSITIVE | DONT_REPARSE
             uint access = directory ? 0x001000A0U : write ? 0x40110080U : 0x80100000U;
-            if (delete) access |= 0x10000U;
+            if (delete) access |= 0x10100U | (directory ? 0x0001U : 0U); // DELETE | FILE_WRITE_ATTRIBUTES (| FILE_LIST_DIRECTORY)
             uint disposition = create ? directory ? 3U : 2U : 1U; // OPEN_IF directories, CREATE new files, OPEN existing
+            uint typeOption = allowReparse ? 0U : (directory ? 1U : 0x40U);
             int status = NtCreateFile(out var handle, access, ref attributes, out _, IntPtr.Zero, 0x80,
                 directory && !delete ? FileShare.ReadWrite | FileShare.Delete : FileShare.Read, disposition,
-                0x20U | 0x00200000U | (directory ? 1U : 0x40U), IntPtr.Zero, 0); // synchronous, OPEN_REPARSE_POINT, DIRECTORY/NON_DIRECTORY
+                0x20U | 0x00200000U | typeOption, IntPtr.Zero, 0); // synchronous, OPEN_REPARSE_POINT, DIRECTORY/NON_DIRECTORY
             GC.KeepAlive(parent);
             if (status < 0)
             {
                 handle.Dispose();
                 throw new IOException("The data path could not be opened safely.", new Win32Exception((int)RtlNtStatusToDosError(status)));
             }
-            if (!GetFileInformationByHandle(handle, out var info) || (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
+            if (!GetFileInformationByHandle(handle, out var info) || (!allowReparse && (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0))
             {
                 handle.Dispose();
                 throw new IOException("Reparse points are not supported for elevated data operations.");
@@ -114,21 +119,84 @@ internal static class SafeFile
     {
         string fullPath = Path.GetFullPath(path);
         using var parent = OpenDirectory(fullPath, create: false);
-        DeleteEntry(fullPath, parent, directory);
+        DeleteEntry(Path.GetFileName(fullPath), parent, directory, fullPath);
     }
 
-    private static void DeleteEntry(string path, SafeFileHandle parent, bool directory)
+    private static void DeleteEntry(string name, SafeFileHandle parent, bool directory, string displayPath)
     {
-        using var entry = Open(Path.GetFileName(path), parent, directory, create: false, delete: true);
-        if (directory)
+        using var entry = Open(name, parent, directory, create: false, delete: true, allowReparse: true);
+        if (!GetFileInformationByHandle(entry, out var info))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not inspect " + displayPath);
+
+        bool isReparse = (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0;
+        bool isDir = !isReparse && (info.Attributes & (uint)FileAttributes.Directory) != 0;
+
+        if (isDir)
         {
-            foreach (string child in Directory.GetFileSystemEntries(path))
-                DeleteEntry(child, entry, Directory.Exists(child));
+            foreach (var (childName, childIsDir) in EnumerateDirectoryChildren(entry))
+                DeleteEntry(childName, entry, childIsDir, Path.Combine(displayPath, childName));
         }
-        else if (!GetFileInformationByHandle(entry, out var info) || info.Links != 1)
-            throw new IOException("Cannot remove a file with multiple links: " + path);
+        else if (!isReparse && info.Links != 1)
+        {
+            throw new IOException("Cannot remove a file with multiple links: " + displayPath);
+        }
+
+        if ((info.Attributes & (uint)FileAttributes.ReadOnly) != 0)
+        {
+            uint cleared = info.Attributes & ~(uint)FileAttributes.ReadOnly;
+            if (cleared == 0) cleared = (uint)FileAttributes.Normal;
+            byte[] basicInfo = new byte[40];
+            BinaryPrimitives.WriteUInt32LittleEndian(basicInfo.AsSpan(32), cleared);
+            if (!SetFileInformationByHandle(entry, 0, basicInfo, (uint)basicInfo.Length))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not clear read-only attribute on " + displayPath);
+        }
+
         if (!SetFileInformationByHandle(entry, 4, [1], 1))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove " + path);
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not remove " + displayPath);
+    }
+
+    private static List<(string Name, bool IsDirectory)> EnumerateDirectoryChildren(SafeFileHandle directoryHandle)
+    {
+        const int FileDirectoryInformationClass = 1;
+        const int StatusNoMoreFiles = unchecked((int)0x80000006);
+        const int StatusNoSuchFile = unchecked((int)0xC000000F);
+
+        var children = new List<(string Name, bool IsDirectory)>();
+        byte[] buffer = new byte[16384];
+        bool restart = true;
+
+        while (true)
+        {
+            int status = NtQueryDirectoryFile(directoryHandle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+                out _, buffer, (uint)buffer.Length, FileDirectoryInformationClass, false, IntPtr.Zero, restart);
+            restart = false;
+
+            if (status == StatusNoMoreFiles || status == StatusNoSuchFile) break;
+            if (status < 0)
+                throw new Win32Exception((int)RtlNtStatusToDosError(status), "Could not enumerate directory.");
+
+            int offset = 0;
+            while (true)
+            {
+                uint nextOffset = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(offset));
+                uint attrs = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(offset + 56));
+                uint nameLen = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(offset + 60));
+                if (nameLen > 0 && offset + 64 + nameLen <= buffer.Length)
+                {
+                    string childName = Encoding.Unicode.GetString(buffer, offset + 64, (int)nameLen);
+                    if (childName is not "." and not "..")
+                    {
+                        bool isReparse = (attrs & (uint)FileAttributes.ReparsePoint) != 0;
+                        bool isDir = !isReparse && (attrs & (uint)FileAttributes.Directory) != 0;
+                        children.Add((childName, isDir));
+                    }
+                }
+                if (nextOffset == 0) break;
+                offset += (int)nextOffset;
+            }
+        }
+
+        return children;
     }
 
     internal static string ReadText(string path, int limit = 1024 * 1024)

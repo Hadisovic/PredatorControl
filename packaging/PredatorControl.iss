@@ -46,7 +46,7 @@ Name: "{autoprograms}\{code:ProductTitle}"; Filename: "{app}\{code:ProductExe}";
 Name: "{autodesktop}\{code:ProductTitle}"; Filename: "{app}\{code:ProductExe}"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\{code:ProductExe}"; Description: "Launch {code:ProductTitle}"; Flags: postinstall nowait skipifsilent runascurrentuser
+Filename: "{app}\{code:ProductExe}"; Description: "Launch {code:ProductTitle}"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -190,6 +190,7 @@ begin
         SuppressibleMsgBox('Some legacy data could not be removed. See LocalAppData\PredatorControl\cleanup-report.txt.',
           mbInformation, MB_OK, IDOK);
     end;
+    Result := True;
   end;
 end;
 

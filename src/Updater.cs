@@ -174,6 +174,32 @@ namespace PredatorControlApp
             return null;
         }
 
+        internal static (string url, string name, string? checksumUrl)? PickSetupAssetInfo(JsonElement rel)
+        {
+            if (rel.ValueKind != JsonValueKind.Object || !rel.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
+
+            string? checksumUrl = null;
+            foreach (var a in assets.EnumerateArray())
+            {
+                if (a.ValueKind != JsonValueKind.Object) continue;
+                string name = Str(a, "name");
+                if (name.Equals("checksums.txt", OIC) || name.EndsWith("checksums.txt", OIC))
+                {
+                    checksumUrl = Str(a, "browser_download_url");
+                    break;
+                }
+            }
+
+            foreach (var a in assets.EnumerateArray())
+            {
+                if (a.ValueKind != JsonValueKind.Object) continue;
+                string name = Str(a, "name"), url = Str(a, "browser_download_url");
+                if (IsSafeAssetName(name) && name.StartsWith("PredatorControl-Setup-", OIC) && name.EndsWith(".exe", OIC) && url.Length > 0)
+                    return (url, name, checksumUrl);
+            }
+            return null;
+        }
+
         internal static string? PickAsset(JsonElement rel, bool wantSelfContained) =>
             PickAssetInfo(rel, wantSelfContained)?.url;
 
@@ -398,6 +424,107 @@ namespace PredatorControlApp
             catch
             {
                 // Anything that fails before the script takes over: don't leave staged binaries behind.
+                try { Directory.Delete(stageDir, true); } catch { }
+                throw;
+            }
+        }
+
+        internal static string? FindMatchingChecksum(string checksumData, string targetName)
+        {
+            foreach (var line in checksumData.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2)
+                {
+                    string lineHash = parts[0].Trim().ToLowerInvariant();
+                    string lineFile = parts[^1].Trim().TrimStart('*');
+                    if (lineFile.Equals(targetName, OIC))
+                        return lineHash;
+                }
+            }
+            return null;
+        }
+
+        internal static async Task<string> DownloadAndVerifySetupAsync(UpdateInfo info)
+        {
+            ValidateUpdateInfo(info);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+
+            (string url, string name, string? checksumUrl)? setupInfo = null;
+            using (var http = NewTrustedClient(TimeSpan.FromSeconds(20)))
+            {
+                http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+                foreach (var endpoint in ReleasesEndpoints)
+                {
+                    using var resp = await GetTrustedAsync(http, endpoint, deadline.Token);
+                    string json = await ReadLimitedTextAsync(resp.Content, 4 * 1024 * 1024, deadline.Token);
+                    if (string.IsNullOrWhiteSpace(json) || !json.TrimStart().StartsWith("[")) continue;
+                    using var doc = JsonDocument.Parse(json);
+                    foreach (var rel in doc.RootElement.EnumerateArray())
+                    {
+                        if (rel.ValueKind != JsonValueKind.Object) continue;
+                        if (!string.Equals(Str(rel, "tag_name"), info.Tag, StringComparison.Ordinal)) continue;
+                        setupInfo = PickSetupAssetInfo(rel);
+                        break;
+                    }
+                    if (setupInfo != null) break;
+                }
+            }
+
+            if (setupInfo == null)
+                throw new InvalidOperationException("No setup installer package was found in this GitHub release.");
+
+            var (setupUrl, setupName, checksumUrl) = setupInfo.Value;
+            if (!Uri.TryCreate(setupUrl, UriKind.Absolute, out var downloadUri) || !IsTrustedUpdateUri(downloadUri))
+                throw new InvalidOperationException("Setup download refused: untrusted URL '" + setupUrl + "'.");
+            if (string.IsNullOrEmpty(checksumUrl) || !Uri.TryCreate(checksumUrl, UriKind.Absolute, out var checksumUri) || !IsTrustedUpdateUri(checksumUri))
+                throw new InvalidOperationException("Mandatory checksum verification failed: checksum URL is missing or untrusted.");
+
+            string stageDir = CreateStagingDirectory();
+            string staged = Path.Combine(stageDir, setupName);
+            try
+            {
+                string stagedHash;
+                using (var http = NewTrustedClient(TimeSpan.FromMinutes(10)))
+                {
+                    using var response = await GetTrustedAsync(http, setupUrl, deadline.Token);
+                    using var src = await response.Content.ReadAsStreamAsync(deadline.Token);
+                    using var dst = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                    await CopyLimitedAsync(src, dst, 512L * 1024 * 1024, deadline.Token);
+                    await dst.FlushAsync(deadline.Token);
+
+                    if (dst.Length < 100_000)
+                        throw new IOException("Downloaded setup file looks truncated.");
+
+                    dst.Position = 0;
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    stagedHash = Convert.ToHexString(await sha.ComputeHashAsync(dst, deadline.Token)).ToLowerInvariant();
+                }
+
+                string checksumData;
+                using (var http = NewTrustedClient(TimeSpan.FromMinutes(2)))
+                {
+                    using var response = await GetTrustedAsync(http, checksumUrl, deadline.Token);
+                    checksumData = await ReadLimitedTextAsync(response.Content, 256 * 1024, deadline.Token);
+                }
+
+                string? expectedHash = FindMatchingChecksum(checksumData, setupName);
+                if (string.IsNullOrEmpty(expectedHash))
+                    throw new InvalidOperationException($"Mandatory checksum verification failed: no checksum found for '{setupName}'.");
+                if (!stagedHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Checksum verification failed: expected {expectedHash}, got {stagedHash}.");
+
+                string? currentExe = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(currentExe) && OemServiceManager.VerifyWinTrust(currentExe) == 0)
+                    VerifyUpdateAuthenticity(currentExe, staged);
+
+                if (!Version.TryParse(FileVersionInfo.GetVersionInfo(staged).FileVersion, out var binaryVersion) || Norm(binaryVersion) != info.Version)
+                    throw new InvalidOperationException("The setup installer version does not match the release metadata.");
+
+                return staged;
+            }
+            catch
+            {
                 try { Directory.Delete(stageDir, true); } catch { }
                 throw;
             }

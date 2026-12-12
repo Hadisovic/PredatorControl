@@ -34,5 +34,16 @@ internal static class BundleChecks
             using var both = JsonDocument.Parse("""{"assets":[{"name":"PredatorControl-Setup-9.0.0.exe","browser_download_url":"https://github.com/setup.exe"},{"name":"PredatorControl-Portable-9.0.0.exe","browser_download_url":"https://github.com/portable.exe"}]}""");
             return Task.FromResult(pick.Invoke(null, [both.RootElement, true])!.ToString()!.Contains("portable.exe"));
         });
+        var pickSetup = updater.GetMethod("PickSetupAssetInfo", flags)!;
+        var findChecksum = updater.GetMethod("FindMatchingChecksum", flags)!;
+        await check("updater selects setup asset with checksums and rejects unsafe setup names", () =>
+        {
+            using var bad = JsonDocument.Parse("""{"assets":[{"name":"PredatorControl-Setup-9.0.0.exe/../evil.exe","browser_download_url":"https://github.com/evil.exe"}]}""");
+            if (pickSetup.Invoke(null, [bad.RootElement]) != null) return Task.FromResult(false);
+            using var valid = JsonDocument.Parse("""{"assets":[{"name":"checksums.txt","browser_download_url":"https://github.com/checksums.txt"},{"name":"PredatorControl-Portable-9.0.0.exe","browser_download_url":"https://github.com/portable.exe"},{"name":"PredatorControl-Setup-9.0.0.exe","browser_download_url":"https://github.com/setup.exe"}]}""");
+            string picked = pickSetup.Invoke(null, [valid.RootElement])?.ToString() ?? "";
+            string? match = findChecksum.Invoke(null, ["abcd1234  PredatorControl-Setup-9.0.0.exe\n", "PredatorControl-Setup-9.0.0.exe"]) as string;
+            return Task.FromResult(picked.Contains("setup.exe") && picked.Contains("checksums.txt") && match == "abcd1234");
+        });
     }
 }

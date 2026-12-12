@@ -964,18 +964,35 @@ namespace PredatorControlApp
         private async Task PromptUpdateAsync(UpdateInfo info)
         {
             IWin32Window owner = _jelli?.Visible == true ? _jelli : this;
-            if (Updater.UseSetupForUpdates)
-            {
-                if (MessageBox.Show(owner, $"Version {info.Version.ToString(3)} is available. Open the release page to download Predator Control Setup?",
-                    "Update available", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.ReleasesPage) { UseShellExecute = true });
-                return;
-            }
             bool accepted = Updater.ShowNotes(owner, "Update available",
                 $"Version {info.Version.ToString(3)} is available \u2014 you have v{Updater.CurrentText}",
                 info.Notes, confirm: true);
 
             if (!accepted) return;
+
+            if (Updater.UseSetupForUpdates)
+            {
+                try
+                {
+                    _btnCheckUpdates.Enabled = false;
+                    _btnCheckUpdates.Text = "Downloading installer\u2026";
+                    string setupPath = await Updater.DownloadAndVerifySetupAsync(info);
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(setupPath) { UseShellExecute = true });
+                    _isClosing = true;
+                    Application.Exit();
+                }
+                catch (Exception ex)
+                {
+                    _btnCheckUpdates.Enabled = true;
+                    _btnCheckUpdates.Text = $"\u2B07  Check for Updates  (v{Updater.CurrentText})";
+                    if (MessageBox.Show(owner, $"Automatic installer download failed:\n{ex.Message}\n\nOpen the GitHub Releases page instead?",
+                        "Predator Control", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updater.ReleasesPage) { UseShellExecute = true });
+                    }
+                }
+                return;
+            }
 
             try
             {

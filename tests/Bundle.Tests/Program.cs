@@ -21,13 +21,15 @@ try
     }
     try
     {
-        bool rejected = false;
-        try { SafeFile.DeleteTree(cleanup, directory: true); }
-        catch (IOException) { rejected = true; }
-        if (!rejected || !File.Exists(marker)) throw new IOException("Cleanup followed the junction.");
-        Console.WriteLine("PASS cleanup refused a junction and preserved its target");
+        SafeFile.DeleteTree(cleanup, directory: true);
+        if (Directory.Exists(junction) || Directory.Exists(cleanup) || !File.Exists(marker) || File.ReadAllText(marker) != "Keep this file.")
+            throw new IOException("Cleanup followed the junction or failed to unlink it safely.");
+        Console.WriteLine("PASS cleanup unlinked a junction without following it and preserved its target");
     }
-    finally { Directory.Delete(junction); }
+    finally
+    {
+        if (Directory.Exists(junction)) Directory.Delete(junction);
+    }
 
     Directory.CreateDirectory(Path.Combine(cleanup, "nested"));
     File.WriteAllText(Path.Combine(cleanup, "nested", "test.txt"), "Remove this file.");

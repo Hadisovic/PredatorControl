@@ -38,6 +38,8 @@ namespace PredatorControlApp
 
         internal void InvokeAction() { if (Enabled) OnClick(EventArgs.Empty); }
 
+        private static readonly Font DefaultFontStatic = new("Segoe UI", 9.25f, FontStyle.Regular);
+
         public PredatorButton()
         {
             SetStyle(
@@ -46,7 +48,7 @@ namespace PredatorControlApp
                 ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.ResizeRedraw, true);
 
-            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular);
+            Font = DefaultFontStatic;
             Size = new Size(96, 40);
             Cursor = Cursors.Hand;
 

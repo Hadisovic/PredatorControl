@@ -319,6 +319,7 @@ namespace PredatorControlApp
             _renderTimer.Stop();
             _keyStateTimer.Stop();
             _fpsMonitor.TargetPid = 0;
+            _fpsMonitor.Stop();
             _fps = null;
             SetClickThrough(true);
             Hide();
@@ -532,7 +533,7 @@ namespace PredatorControlApp
                     var activeScreen = Screen.FromHandle(fgWnd);
                     bool monitorChanged = activeScreen.DeviceName != Screen.FromControl(this).DeviceName;
                     ApplyCorner(activeScreen);
-                    if (monitorChanged) UpdateDpiAndLayout();
+                    if (monitorChanged) UpdateDpiAndLayout(activeScreen);
                 }
             }
             catch { _fpsMonitor.TargetPid = 0; }
@@ -541,7 +542,7 @@ namespace PredatorControlApp
             if (_sampledAt > 0 && !OverlayPolicy.IsFresh(_sampledAt, now, Stopwatch.Frequency))
             {
                 _sampledAt = 0;
-                _cpuTemp = _gpuTemp = _cpuFanRpm = _gpuFanRpm = _cpuUsage = _gpuUsage = null;
+                _cpuTemp = _gpuTemp = _cpuFanRpm = _gpuFanRpm = _cpuClockMhz = _gpuClockMhz = _cpuUsage = _gpuUsage = null;
                 _gpuPowerW = _cpuPowerW = _vramUsedGb = _vramTotalGb = _ramUsedGb = _ramTotalGb = _batteryPercent = null;
                 repaint = true;
             }
@@ -658,7 +659,7 @@ namespace PredatorControlApp
             }
             base.WndProc(ref m);
             if (m.Msg == 0x007E && IsHandleCreated && !IsDisposed) // WM_DISPLAYCHANGE
-                BeginInvoke(new Action(UpdateDpiAndLayout));
+                BeginInvoke(new Action(() => UpdateDpiAndLayout()));
         }
 
         private float GetTotalScale()
@@ -667,7 +668,7 @@ namespace PredatorControlApp
             return OverlayPolicy.Scale((int)Math.Round(_dpiScale * 96), ScalePercent) * _layoutFit;
         }
 
-        private void UpdateDpiAndLayout()
+        private void UpdateDpiAndLayout(Screen? activeScreen = null)
         {
             if (!IsHandleCreated) return;
 
@@ -706,7 +707,7 @@ namespace PredatorControlApp
 
             if (!_hasCustomPosition)
             {
-                ApplyCorner();
+                ApplyCorner(activeScreen);
             }
             else Location = OverlayPolicy.ClampPosition(Location, Size, Screen.FromControl(this).WorkingArea);
         }
@@ -917,8 +918,8 @@ namespace PredatorControlApp
             var previous = _jelliSettings;
             _jelliSettings = settings;
 
-            // If settings contains overlay mode or scale, apply them
-            if (!string.IsNullOrEmpty(settings.OverlayMode))
+            // Only apply Jelli settings fields that changed so OverlaySettingsForm / hotkey customizations are preserved.
+            if (!string.IsNullOrEmpty(settings.OverlayMode) && !string.Equals(previous.OverlayMode, settings.OverlayMode, StringComparison.OrdinalIgnoreCase))
             {
                 var mode = settings.OverlayMode.ToLowerInvariant() switch
                 {
@@ -934,14 +935,14 @@ namespace PredatorControlApp
             if (previous.OverlayPower != settings.OverlayPower) ShowPower = settings.OverlayPower;
             if (previous.OverlayUsage != settings.OverlayUsage) ShowLoad = Mode >= OverlayMode.Full && settings.OverlayUsage;
 
-            if (settings.OverlayScale >= 50 && settings.OverlayScale <= 300)
+            if (previous.OverlayScale != settings.OverlayScale && settings.OverlayScale >= 50 && settings.OverlayScale <= 300)
             {
                 ScalePercent = settings.OverlayScale;
             }
 
             if (placementChanged) _hasCustomPosition = false;
             if (IsHandleCreated) UpdateDpiAndLayout();
-            if (!_hasCustomPosition) ApplyCorner();
+            else if (!_hasCustomPosition) ApplyCorner();
             Invalidate();
         }
 
@@ -1244,7 +1245,14 @@ namespace PredatorControlApp
         private static GraphicsPath GetRoundedPath(Rectangle rect, int radius)
         {
             var path = new GraphicsPath();
-            float d = radius * 2f;
+            int maxRadius = Math.Min(rect.Width, rect.Height) / 2;
+            int r = Math.Min(radius, maxRadius);
+            if (r < 1)
+            {
+                if (rect.Width > 0 && rect.Height > 0) path.AddRectangle(rect);
+                return path;
+            }
+            float d = r * 2f;
 
             path.AddArc(rect.X, rect.Y, d, d, 180, 90);
             path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);

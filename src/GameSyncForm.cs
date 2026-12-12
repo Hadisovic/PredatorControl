@@ -41,6 +41,7 @@ namespace PredatorControlApp
         private PredatorButton _btnColorPick = null!;
         private Color _selectedColor = Color.FromArgb(0, 200, 160);
         private ColorDialog _colorPicker = new() { FullOpen = true };
+        private Font? _closeFont;
         private PredatorButton _btnSave = null!, _btnRemove = null!, _btnAdd = null!;
 
         private GameProfile? _editingProfile;
@@ -121,7 +122,8 @@ namespace PredatorControlApp
             lblTitle.MouseDown += TitleBar_MouseDown;
             pnlTitle.Controls.Add(lblTitle);
 
-            var lblClose = new Label { Text = "●", ForeColor = Color.FromArgb(255, 95, 86), Font = new Font("Arial", 12f), AutoSize = true, Cursor = Cursors.Hand, BackColor = Color.Transparent };
+            _closeFont = new Font("Arial", 12f);
+            var lblClose = new Label { Text = "●", ForeColor = Color.FromArgb(255, 95, 86), Font = _closeFont, AutoSize = true, Cursor = Cursors.Hand, BackColor = Color.Transparent };
             lblClose.Location = new Point(this.ClientSize.Width - pad - lblClose.PreferredWidth - 4, 9);
             lblClose.Click += (s, e) => this.Close();
             pnlTitle.Controls.Add(lblClose);
@@ -240,7 +242,10 @@ namespace PredatorControlApp
 
             MakeLabelIn(_pnlEditor, "REFRESH RATE", 0, ey, FontSection, HeaderColor);
             ey += 24;
-            _cboRefresh = MakeComboIn(_pnlEditor, new[] { "Don't Change", "60 Hz", $"{_maxHz} Hz (Max)" }, 0, ey, editorW);
+            var refreshOptions = _maxHz > 60
+                ? new[] { "Don't Change", "60 Hz", $"{_maxHz} Hz (Max)" }
+                : new[] { "Don't Change", "60 Hz" };
+            _cboRefresh = MakeComboIn(_pnlEditor, refreshOptions, 0, ey, editorW);
             ey += sectionGap;
 
             MakeLabelIn(_pnlEditor, "LCD OVERDRIVE", 0, ey, FontSection, HeaderColor);
@@ -394,7 +399,7 @@ namespace PredatorControlApp
             string text = _lstProfiles.Items[e.Index]?.ToString() ?? "";
             using var textBrush = new SolidBrush(selected ? AccentColor : TextColor);
             var textRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y, e.Bounds.Width - 10, e.Bounds.Height);
-            var sf = new StringFormat { LineAlignment = StringAlignment.Center };
+            using var sf = new StringFormat { LineAlignment = StringAlignment.Center };
             e.Graphics.DrawString(text, FontBody, textBrush, textRect, sf);
 
             if (selected)
@@ -453,7 +458,7 @@ namespace PredatorControlApp
             _trkGpuFan.Visible = isCustomFan;
 
             if (p.RefreshRate == -1) _cboRefresh.SelectedIndex = 0;
-            else if (p.RefreshRate <= 60) _cboRefresh.SelectedIndex = 1;
+            else if (p.RefreshRate <= 60 || _maxHz <= 60) _cboRefresh.SelectedIndex = 1;
             else _cboRefresh.SelectedIndex = 2;
 
             if (p.LcdOverdrive == -1) _cboLcdOverdrive.SelectedIndex = 0;
@@ -472,7 +477,9 @@ namespace PredatorControlApp
             else _cboRgbMode.SelectedIndex = Array.IndexOf(_rgbValues, p.RgbMode) is int rgbIndex && rgbIndex >= 0 ? rgbIndex : _rgbValues.Length;
 
             _trkBrightness.Value = p.RgbBrightness >= 0 ? Math.Clamp(p.RgbBrightness, 0, 100) : 100;
+            _lblBrightVal.Text = $"{_trkBrightness.Value}%";
             _trkSpeed.Value = p.RgbSpeed >= 0 ? Math.Clamp(p.RgbSpeed, 1, 100) : 50;
+            _lblSpeedVal.Text = $"{_trkSpeed.Value}%";
 
             int r = p.RgbR >= 0 ? Math.Clamp(p.RgbR, 0, 255) : 0;
             int g = p.RgbG >= 0 ? Math.Clamp(p.RgbG, 0, 255) : 200;
@@ -611,8 +618,9 @@ namespace PredatorControlApp
             var dlgBorder= Color.FromArgb(55, 55, 62);
             var dlgText  = Color.FromArgb(210, 210, 215);
             var dlgSub   = Color.FromArgb(140, 140, 150);
-            var titleFont= new Font("Segoe UI", 10f, FontStyle.Bold);
-            var bodyFont = new Font("Segoe UI", 9.25f);
+            using var titleFont = new Font("Segoe UI", 10f, FontStyle.Bold);
+            using var bodyFont = new Font("Segoe UI", 9.25f);
+            using var dlgCloseFont = new Font("Arial", 11f);
 
             using var dlg = new Form
             {
@@ -626,9 +634,11 @@ namespace PredatorControlApp
             bool dragging = false; Point dragStart = Point.Empty;
 
             var pnlTitle = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = dlgTitle };
+            MouseEventHandler onMove = (s, ev) => { if (dragging) dlg.Location = new Point(dlg.Left + ev.X - dragStart.X, dlg.Top + ev.Y - dragStart.Y); };
+            MouseEventHandler onUp = (s, ev) => dragging = false;
             pnlTitle.MouseDown += (s, ev) => { if (ev.Button == MouseButtons.Left) { dragging = true; dragStart = ev.Location; } };
-            pnlTitle.MouseMove += (s, ev) => { if (dragging) dlg.Location = new Point(dlg.Left + ev.X - dragStart.X, dlg.Top + ev.Y - dragStart.Y); };
-            pnlTitle.MouseUp   += (s, ev) => dragging = false;
+            pnlTitle.MouseMove += onMove;
+            pnlTitle.MouseUp += onUp;
             dlg.Controls.Add(pnlTitle);
 
             var lblTitle = new Label
@@ -638,12 +648,14 @@ namespace PredatorControlApp
                 Location = new Point(14, 11), BackColor = Color.Transparent
             };
             lblTitle.MouseDown += (s, ev) => { if (ev.Button == MouseButtons.Left) { dragging = true; dragStart = ev.Location; } };
+            lblTitle.MouseMove += onMove;
+            lblTitle.MouseUp += onUp;
             pnlTitle.Controls.Add(lblTitle);
 
             var lblClose = new Label
             {
                 Text = "●", ForeColor = Color.FromArgb(255, 95, 86),
-                Font = new Font("Arial", 11f), AutoSize = true,
+                Font = dlgCloseFont, AutoSize = true,
                 Cursor = Cursors.Hand, BackColor = Color.Transparent,
                 Location = new Point(dlg.ClientSize.Width - 24, 10)
             };
@@ -801,6 +813,17 @@ namespace PredatorControlApp
                 _pnlEditor.Visible = false;
                 PopulateList();
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _colorPicker.Dispose();
+                _closeFont?.Dispose();
+                _closeFont = null;
+            }
+            base.Dispose(disposing);
         }
 
         #endregion

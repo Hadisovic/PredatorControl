@@ -36,6 +36,8 @@ namespace PredatorControlApp
 
         public event EventHandler? CheckedChanged;
 
+        private static readonly Font DefaultFontStatic = new("Segoe UI", 9.5f, FontStyle.Regular);
+
         public PredatorCheckBox()
         {
             SetStyle(
@@ -47,7 +49,7 @@ namespace PredatorControlApp
 
             BackColor = Color.Transparent;
             ForeColor = Color.FromArgb(225, 225, 235);
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+            Font = DefaultFontStatic;
             Size = new Size(130, 26);
             Cursor = Cursors.Hand;
         }

@@ -116,7 +116,7 @@ namespace PredatorControlApp
                 ? (_isHovered ? theme.BorderHover : theme.Border)
                 : Color.FromArgb(50, 50, 55);
             
-            using (var path = GetRoundedRectPath(new Rectangle(1, 1, Width - 3, Height - 3), Height / 2))
+            using (var path = GetRoundedRectPath(new Rectangle(1, 1, Width - 3, Height - 3), Math.Max(1, (Height - 3) / 2)))
             {
                 using var brush = new SolidBrush(trackColor);
                 g.FillPath(brush, path);
@@ -154,7 +154,14 @@ namespace PredatorControlApp
         private static GraphicsPath GetRoundedRectPath(Rectangle rect, int radius)
         {
             var path = new GraphicsPath();
-            int diameter = radius * 2;
+            int maxRadius = Math.Min(rect.Width, rect.Height) / 2;
+            int r = Math.Min(radius, maxRadius);
+            if (r < 1)
+            {
+                if (rect.Width > 0 && rect.Height > 0) path.AddRectangle(rect);
+                return path;
+            }
+            int diameter = r * 2;
             path.AddArc(rect.X, rect.Y, diameter, diameter, 180, 90);
             path.AddArc(rect.Right - diameter, rect.Y, diameter, diameter, 270, 90);
             path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0, 90);

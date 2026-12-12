@@ -27,6 +27,9 @@ internal sealed class JelliHostForm : Form
     private double _creatureX, _creatureY;
     private int _recoveries;
     private bool _actionInProgress;
+    private int _gamingSeq;
+    private bool _overlaySettingsOpen;
+    private (double x, double y, double windowX, double windowY, double anchorX, double anchorY)? _lastCursor;
     private readonly TaskCompletionSource _connected = new();
 
     internal CoreWebView2 Browser => _web.CoreWebView2;
@@ -336,12 +339,16 @@ internal sealed class JelliHostForm : Form
                     _actionInProgress = true;
                     try { result = await _backend.Action(id, request.Data.GetProperty("value")); }
                     finally { _actionInProgress = false; }
+                    if (_disposed) return;
                     PublishState();
                     break;
                 case "settings":
                     var updated = JelliSettings.Validate(request.Data.Deserialize<JelliSettings>(JelliSettings.Json) ?? throw new ArgumentException("Missing preferences."));
                     if (updated.SyncRgb)
+                    {
                         await _backend.Action("keyboard.sync", JsonSerializer.SerializeToElement(true));
+                        if (_disposed) return;
+                    }
                     if (_settings.SyncRgb && !updated.SyncRgb) DisableSync();
                     bool enabledChanged = _settings.JelliEnabled != updated.JelliEnabled;
                     _settings = updated with { X = _anchor.X, Y = _anchor.Y };
@@ -349,13 +356,15 @@ internal sealed class JelliHostForm : Form
                     _backend.ConfigureOverlay(_settings);
                     if (enabledChanged)
                     {
-                        _backend.SetJelliEnabled(updated.JelliEnabled);
                         if (!updated.JelliEnabled)
                         {
                             _cursor.Stop();
                             Hide();
+                            _backend.SetJelliEnabled(false);
                             break;
                         }
+                        _backend.SetJelliEnabled(true);
+                        if (_disposed) return;
                     }
                     SetSurface(_surface);
                     PublishState();
@@ -364,7 +373,17 @@ internal sealed class JelliHostForm : Form
                     _pendingColor = Color.FromArgb(request.Data.GetProperty("r").GetInt32(), request.Data.GetProperty("g").GetInt32(), request.Data.GetProperty("b").GetInt32());
                     break;
                 case "overlay": _backend.SetOverlayVisible(request.Data.GetBoolean()); break;
-                case "overlay.settings": _backend.OpenOverlaySettings(); break;
+                case "overlay.settings":
+                    if (!_overlaySettingsOpen)
+                    {
+                        _overlaySettingsOpen = true;
+                        BeginInvoke(() =>
+                        {
+                            try { if (!_disposed) _backend.OpenOverlaySettings(); }
+                            finally { _overlaySettingsOpen = false; }
+                        });
+                    }
+                    break;
                 case "legacy":
                     _cursor.Stop();
                     Hide();
@@ -400,7 +419,7 @@ internal sealed class JelliHostForm : Form
         Location = Clamp(desired, size, work);
         ClientSize = size;
         _creatureX = flyout ? (_anchor.X - Left) / scale + 20 : surface == "compact" ? 20 : (width - 140) / 2d;
-        _creatureY = flyout ? Math.Clamp((_anchor.Y - Top) / scale, 0, height - 180) : 0;
+        _creatureY = flyout ? Math.Clamp((_anchor.Y - Top) / scale, 0, Math.Max(0, height - 180)) : 0;
         SendLayout();
         if (surface != "compact") PublishState();
         else if (_ready) Program.TrimWorkingSet(forceGc: false);
@@ -423,7 +442,7 @@ internal sealed class JelliHostForm : Form
         if (Location != nextLocation) Location = nextLocation;
         if (ClientSize != size) ClientSize = size;
         double nextCreatureX = flyout ? (_anchor.X - Left) / scale + 20 : _surface == "compact" ? 20 : (width - 140) / 2d;
-        double nextCreatureY = flyout ? Math.Clamp((_anchor.Y - Top) / scale, 0, height - 180) : 0;
+        double nextCreatureY = flyout ? Math.Clamp((_anchor.Y - Top) / scale, 0, Math.Max(0, height - 180)) : 0;
         int prevPanelLeft = _creatureX > 200 ? 0 : 180;
         int nextPanelLeft = nextCreatureX > 200 ? 0 : 180;
         bool layoutChanged = flyout != _isFlyout
@@ -448,24 +467,40 @@ internal sealed class JelliHostForm : Form
         if (_gaming || !Visible) return;
         var p = Cursor.Position;
         double s = DeviceDpi / 96d;
+        var payload = (
+            x: p.X / s, y: p.Y / s,
+            windowX: Left / s + _creatureX, windowY: Top / s + _creatureY,
+            anchorX: _anchor.X / s, anchorY: _anchor.Y / s
+        );
+        if (_lastCursor == payload) return;
+        _lastCursor = payload;
         Send(new { version = 1, type = "cursor", data = new {
-            x = p.X / s, y = p.Y / s, windowX = Left / s + _creatureX,
-            windowY = Top / s + _creatureY, anchorX = _anchor.X / s, anchorY = _anchor.Y / s,
+            payload.x, payload.y, payload.windowX, payload.windowY, payload.anchorX, payload.anchorY,
         }});
     }
     internal async void SetGaming(bool active)
     {
+        if (_disposed) return;
+        int seq = ++_gamingSeq;
         _gaming = active;
         _backend.ConfigureOverlay(_settings);
         if (active) {
             _cursor.Stop();
+            _lastCursor = null;
             Send(new { version = 1, type = "suspend", data = true });
             Hide();
-            try { if (_web.CoreWebView2 != null) await _web.CoreWebView2.TrySuspendAsync(); } catch (InvalidOperationException) { }
+            try { if (_web.CoreWebView2 != null) await _web.CoreWebView2.TrySuspendAsync(); }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException or ObjectDisposedException) { }
+            if (_disposed) return;
+            if (seq != _gamingSeq || !_gaming)
+            {
+                try { _web.CoreWebView2?.Resume(); }
+                catch (Exception ex) when (ex is InvalidOperationException or COMException or ObjectDisposedException) { }
+            }
         } else {
-            if (_web.CoreWebView2 != null) _web.CoreWebView2.Resume();
-            SetSurface(_surface);
-            if (_ready) { Show(); _cursor.Start(); }
+            try { if (_web.CoreWebView2 != null) _web.CoreWebView2.Resume(); }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException or ObjectDisposedException) { }
+            if (_ready) { SetSurface(_surface); Show(); _lastCursor = null; _cursor.Start(); }
             Send(new { version = 1, type = "suspend", data = false });
             PublishState();
         }

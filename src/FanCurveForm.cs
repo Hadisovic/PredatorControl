@@ -30,6 +30,7 @@ namespace PredatorControlApp
         private static readonly Color FlashRed = Color.FromArgb(220, 50, 50);
 
         private static readonly Font FontTitle = new("Segoe UI", 10f, FontStyle.Bold);
+        private static readonly Font FontClose = FontTitle;
 
         #endregion
 
@@ -135,7 +136,7 @@ namespace PredatorControlApp
             var lblClose = new Label
             {
                 Text = "✕",
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Font = FontClose,
                 ForeColor = Color.FromArgb(140, 140, 145),
                 AutoSize = true,
                 Cursor = Cursors.Hand,

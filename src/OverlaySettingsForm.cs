@@ -68,11 +68,26 @@ namespace PredatorControlApp
         private PredatorCheckBox _chkOnlyInGames = null!;
 
         private bool _suppressSync = false;
+        private readonly Action<OverlayMode, int> _overlayStateHandler;
+        private readonly List<Font> _ownedFonts = new();
+        private Icon? _ownedIcon;
+
+        private Font OwnFont(string family, float size, FontStyle style = FontStyle.Regular)
+        {
+            var font = new Font(family, size, style);
+            _ownedFonts.Add(font);
+            return font;
+        }
 
         public OverlaySettingsForm(GameOverlayForm overlay, Action<bool> setOverlayVisible)
         {
             _overlay = overlay;
             _setOverlayVisible = setOverlayVisible;
+            _overlayStateHandler = (_, _) =>
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(SyncFromOverlay));
+            };
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterParent;
@@ -81,16 +96,12 @@ namespace PredatorControlApp
             ShowInTaskbar = false;
             DoubleBuffered = true;
             Size = new Size(510, 510);
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            try { _ownedIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); Icon = _ownedIcon; } catch { }
 
             BuildUI();
             SyncFromOverlay();
 
-            _overlay.OverlayStateChanged += (m, s) =>
-            {
-                if (!IsDisposed && IsHandleCreated)
-                    BeginInvoke(new Action(SyncFromOverlay));
-            };
+            _overlay.OverlayStateChanged += _overlayStateHandler;
         }
 
         private void BuildUI()
@@ -112,7 +123,7 @@ namespace PredatorControlApp
             var lblTitle = new Label
             {
                 Text = "Overlay",
-                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                Font = OwnFont("Segoe UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.White,
                 Location = new Point(pad, 8),
                 AutoSize = true,
@@ -124,7 +135,7 @@ namespace PredatorControlApp
             var lblClose = new Label
             {
                 Text = "✕",
-                Font = new Font("Segoe UI", 10f, FontStyle.Regular),
+                Font = OwnFont("Segoe UI", 10f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(160, 160, 175),
                 Location = new Point(Width - pad - 16, 8),
                 AutoSize = true,
@@ -218,7 +229,7 @@ namespace PredatorControlApp
             var lblSizeHdr = new Label
             {
                 Text = "Size",
-                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+                Font = OwnFont("Segoe UI", 9f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(200, 200, 215),
                 Location = new Point(pad, y),
                 AutoSize = true
@@ -226,7 +237,7 @@ namespace PredatorControlApp
             _lblSizeVal = new Label
             {
                 Text = $"{_overlay.ScalePercent}%",
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Font = OwnFont("Segoe UI", 9f, FontStyle.Bold),
                 ForeColor = Color.White,
                 Location = new Point(pad + sliderColW - 45, y),
                 AutoSize = true,
@@ -239,7 +250,7 @@ namespace PredatorControlApp
             var lblTranspHdr = new Label
             {
                 Text = "Transparency",
-                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+                Font = OwnFont("Segoe UI", 9f, FontStyle.Regular),
                 ForeColor = Color.FromArgb(200, 200, 215),
                 Location = new Point(pad + sliderColW + gap * 2, y),
                 AutoSize = true
@@ -247,7 +258,7 @@ namespace PredatorControlApp
             _lblTranspVal = new Label
             {
                 Text = $"{_overlay.TransparencyPercent}%",
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Font = OwnFont("Segoe UI", 9f, FontStyle.Bold),
                 ForeColor = Color.White,
                 Location = new Point(Width - pad - 45, y),
                 AutoSize = true,
@@ -271,6 +282,11 @@ namespace PredatorControlApp
             {
                 if (_suppressSync) return;
                 _lblSizeVal.Text = $"{_sliderSize.Value}%";
+            };
+            _sliderSize.ValueCommitted += (s, e) =>
+            {
+                if (_suppressSync) return;
+                _lblSizeVal.Text = $"{_sliderSize.Value}%";
                 _overlay.SetScale(_sliderSize.Value);
             };
             Controls.Add(_sliderSize);
@@ -285,6 +301,11 @@ namespace PredatorControlApp
                 Value = Math.Clamp(_overlay.TransparencyPercent, 10, 100)
             };
             _sliderTransp.ValueChanged += (s, e) =>
+            {
+                if (_suppressSync) return;
+                _lblTranspVal.Text = $"{_sliderTransp.Value}%";
+            };
+            _sliderTransp.ValueCommitted += (s, e) =>
             {
                 if (_suppressSync) return;
                 _lblTranspVal.Text = $"{_sliderTransp.Value}%";
@@ -333,7 +354,7 @@ namespace PredatorControlApp
                 var lblTip = new Label
                 {
                     Text = tip,
-                    Font = new Font("Segoe UI", 8.25f, FontStyle.Regular),
+                    Font = OwnFont("Segoe UI", 8.25f, FontStyle.Regular),
                     ForeColor = Color.FromArgb(135, 140, 155),
                     Location = new Point(pad + 4, tipY),
                     AutoSize = true
@@ -476,15 +497,28 @@ namespace PredatorControlApp
             }
         }
 
-        private static PredatorButton MakeButton(string text, int x, int y, int w, int h)
+        private PredatorButton MakeButton(string text, int x, int y, int w, int h)
         {
             return new PredatorButton
             {
                 Text = text,
                 Location = new Point(x, y),
                 Size = new Size(w, h),
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Regular)
+                Font = OwnFont("Segoe UI", 9.5f, FontStyle.Regular)
             };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _overlay.OverlayStateChanged -= _overlayStateHandler;
+                foreach (var font in _ownedFonts) font.Dispose();
+                _ownedFonts.Clear();
+                _ownedIcon?.Dispose();
+                _ownedIcon = null;
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e)

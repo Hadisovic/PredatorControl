@@ -77,11 +77,12 @@ export interface PowerControlView {
   kind?: string
   enabled: boolean
   active?: boolean
+  value?: string | number | boolean | null
 }
 
 export function powerProfileSummary(powerMode: string | undefined, controls: PowerControlView[] = []) {
   const buttons = controls.filter(c => !c.kind || c.kind === 'button')
-  const active = buttons.find(c => c.active)
+  const active = buttons.find(c => c.value === true || c.active === true)
   const validPowerMode = powerMode && buttons.some(b => b.label === powerMode) ? powerMode : undefined
   return {
     activeLabel: active?.label ?? validPowerMode ?? 'N/A',

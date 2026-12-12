@@ -37,6 +37,7 @@ namespace PredatorControlApp
         public string SelectedText => _selectedIndex >= 0 && _selectedIndex < _items.Count ? _items[_selectedIndex] : "";
 
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        private static readonly Font DefaultFontStatic = new("Segoe UI", 9.25f, FontStyle.Regular);
         public List<string> Items => _items;
 
         public event EventHandler? SelectedIndexChanged;
@@ -49,7 +50,7 @@ namespace PredatorControlApp
                 ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.ResizeRedraw, true);
 
-            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular);
+            Font = DefaultFontStatic;
             Size = new Size(180, 34);
             Cursor = Cursors.Hand;
 
@@ -153,7 +154,7 @@ namespace PredatorControlApp
             };
 
             foreach (var item in _items) listBox.Items.Add(item);
-            if (_selectedIndex >= 0) listBox.SelectedIndex = _selectedIndex;
+            if (_selectedIndex >= 0 && _selectedIndex < _items.Count) listBox.SelectedIndex = _selectedIndex;
 
             listBox.DrawItem += ListBox_DrawItem;
             listBox.MouseMove += ListBox_MouseMove;
@@ -172,6 +173,14 @@ namespace PredatorControlApp
             };
 
             var screenPt = this.PointToScreen(new Point(0, Height));
+            var work = Screen.FromControl(this).WorkingArea;
+            if (screenPt.Y + popupHeight > work.Bottom)
+            {
+                var abovePt = this.PointToScreen(new Point(0, -popupHeight));
+                screenPt.Y = abovePt.Y >= work.Top ? abovePt.Y : Math.Max(work.Top, work.Bottom - popupHeight);
+            }
+            screenPt.X = Math.Clamp(screenPt.X, work.Left, Math.Max(work.Left, work.Right - this.Width));
+            screenPt.Y = Math.Clamp(screenPt.Y, work.Top, Math.Max(work.Top, work.Bottom - popupHeight));
 
             var popup = new Form
             {

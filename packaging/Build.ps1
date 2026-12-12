@@ -23,16 +23,16 @@ if ([string]::IsNullOrWhiteSpace($Iscc)) {
 $Output = [IO.Path]::GetFullPath($Output)
 New-Item -ItemType Directory -Force $Output | Out-Null
 $project = [IO.Path]::GetFullPath("$PSScriptRoot\..\src\PredatorControlApp.csproj")
-$build = [IO.Path]::GetFullPath("$PSScriptRoot\..\local-build\1.4.5.1")
+$build = [IO.Path]::GetFullPath("$PSScriptRoot\..\local-build\1.4.6")
 
 # 1. Portable build: compressed single-file executable
 $portablePublishDir = Join-Path $build 'publish-portable'
 Run 'dotnet' @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
     '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=true', '-o', $portablePublishDir)
 $portableApp = Join-Path $portablePublishDir 'PredatorControlApp.exe'
-$portableDest = Join-Path $Output 'PredatorControl-Portable-1.4.5.1.exe'
+$portableDest = Join-Path $Output 'PredatorControl-Portable-1.4.6.exe'
 if (Test-Path -LiteralPath $portableDest) {
-    $portableOld = Join-Path $Output 'PredatorControl-Portable-1.4.5.1.old.exe'
+    $portableOld = Join-Path $Output 'PredatorControl-Portable-1.4.6.old.exe'
     Remove-Item -LiteralPath $portableOld -Force -ErrorAction SilentlyContinue
     Move-Item -LiteralPath $portableDest -Destination $portableOld -Force -ErrorAction SilentlyContinue
 }
@@ -54,10 +54,10 @@ $installerOutput = Join-Path ([IO.Path]::GetTempPath()) ("PredatorControl-Setup-
 New-Item -ItemType Directory $installerOutput | Out-Null
 try {
     Run $Iscc @("/DAppExe=$setupApp", "/DAppHash=$hash", "/DLoaderDll=$loader", "/DOutputDir=$installerOutput", "$PSScriptRoot\PredatorControl.iss")
-    $setup = Join-Path $installerOutput 'PredatorControl-Setup-1.4.5.1.exe'
-    $setupDest = Join-Path $Output 'PredatorControl-Setup-1.4.5.1.exe'
+    $setup = Join-Path $installerOutput 'PredatorControl-Setup-1.4.6.exe'
+    $setupDest = Join-Path $Output 'PredatorControl-Setup-1.4.6.exe'
     if (Test-Path -LiteralPath $setupDest) {
-        $setupOld = Join-Path $Output 'PredatorControl-Setup-1.4.5.1.old.exe'
+        $setupOld = Join-Path $Output 'PredatorControl-Setup-1.4.6.old.exe'
         Remove-Item -LiteralPath $setupOld -Force -ErrorAction SilentlyContinue
         Move-Item -LiteralPath $setupDest -Destination $setupOld -Force -ErrorAction SilentlyContinue
     }

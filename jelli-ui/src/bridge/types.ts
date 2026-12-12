@@ -63,10 +63,58 @@ export interface DeviceIdentity {
   manufacturer: string; model: string; normalizedModel: string; family: string; sku: string;
   biosVersion: string; biosReleaseDate: string; boardProduct: string; boardVersion: string
 }
+export interface GameProfile {
+  executableName: string;
+  displayName: string;
+  powerMode: number;
+  fanMode: number;
+  cpuFanSpeed: number;
+  gpuFanSpeed: number;
+  refreshRate: number;
+  batteryLimit: number;
+  rgbMode: number;
+  rgbBrightness: number;
+  rgbSpeed: number;
+  rgbR: number;
+  rgbG: number;
+  rgbB: number;
+  rgbProfileName?: string;
+  lockWinKey: number;
+  lcdOverdrive: number;
+}
+export interface RunningAppInfo {
+  exeName: string;
+  title: string;
+}
+export interface GameSyncState {
+  enabled: boolean;
+  activeExe?: string | null;
+  profiles: GameProfile[];
+  rgbProfiles: string[];
+  maxRefreshHz: number;
+  cpuMin?: number;
+  cpuMax?: number;
+  gpuMin?: number;
+  gpuMax?: number;
+  fanMin?: number;
+  fanMax?: number;
+}
+export interface CoolingCapabilities {
+  fanCount: number;
+  autoSupported: boolean;
+  maxSupported: boolean;
+  manualSupported: boolean;
+  fanCurveSupported: boolean;
+  coolBoostSupported: boolean;
+}
 export interface Compatibility {
   identity: DeviceIdentity; chassisFamily: 'predator' | 'nitro' | 'genericAcer' | 'unsupported';
   profileId: string; explanation: string; results: Record<string, CapabilityEvidence>;
-  powerModes: {value: number; label: string; onAc: boolean; onBattery: boolean; windowsScheme?: string | null}[]; gpuModeMask: number
+  powerModes: {value: number; label: string; onAc: boolean; onBattery: boolean; windowsScheme?: string | null}[]; gpuModeMask: number;
+  cooling?: CoolingCapabilities;
+  supportsLcdOverdrive?: boolean;
+  supportsBatteryControl?: boolean;
+  supportsRgbLighting?: boolean;
 }
 export interface State {
   identity?: DeviceIdentity; compatibility?: Compatibility; lastOperation?: OperationResult | null;
@@ -86,6 +134,6 @@ export interface State {
   gpuNotice: string; fps: number | null; overlay: boolean; overlayMode?: 'light' | 'default' | 'full' | 'complete'; overlayScale?: number;
   powerPlanNotice?: string | null; powerNotice?: string | null;
   sections: {id: string; label: string; controls: Control[]}[];
-  menu: MenuItem[]; settings: Preferences; monitors: {id: string; label: string}[]; version: string; revision?: number; doubleClickMs: number; gameSyncStatus: string; batteryNotice?: string;
+  menu: MenuItem[]; settings: Preferences; monitors: {id: string; label: string}[]; version: string; revision?: number; doubleClickMs: number; gameSyncStatus: string; gameSync?: GameSyncState; batteryNotice?: string;
 }
 export interface Layout {surface: Surface; creatureX: number; creatureY: number; flyout: boolean; panelLeft: number}

@@ -4,9 +4,9 @@ static class Wave5OemSecurityTests
 {
     private const BindingFlags NonPublicStatic = BindingFlags.NonPublic | BindingFlags.Static;
 
-    public static void Run(Assembly assembly, Action<string, Func<Task<bool>>> check)
+    public static async Task Run(Assembly assembly, Func<string, Func<Task<bool>>, Task> check)
     {
-        check("Wave5: 1.2.2108.0 no-challenge fallback is restricted to exact 2108 hash pair and trusted PID", () =>
+        await check("Wave5: 1.2.2108.0 no-challenge fallback is restricted to exact 2108 hash pair and trusted PID", () =>
         {
             var proto = assembly.GetType("PredatorControlApp.VerifiedAcerProtocol")!;
             var svcType = assembly.GetType("PredatorControlApp.ServiceEvidence")!;
@@ -28,7 +28,7 @@ static class Wave5OemSecurityTests
             return Task.FromResult(exact2108 && !untrusted2108 && !zeroPid2108 && !is2111);
         });
 
-        check("Wave5: OemServiceManager rejects non-allowlisted or quote-injected service names", () =>
+        await check("Wave5: OemServiceManager rejects non-allowlisted or quote-injected service names", () =>
         {
             var mgr = assembly.GetType("PredatorControlApp.OemServiceManager")!;
             var setStartup = mgr.GetMethod("SetServiceStartup", BindingFlags.Public | BindingFlags.Static)!;
@@ -42,7 +42,7 @@ static class Wave5OemSecurityTests
             return Task.FromResult(r1 && r2 && r3 && r4);
         });
 
-        check("Wave5: DisplayCcdController rejects explicit disconnected GDI target without mutating primary", () =>
+        await check("Wave5: DisplayCcdController rejects explicit disconnected GDI target without mutating primary", () =>
         {
             var ccd = assembly.GetType("PredatorControlApp.DisplayCcdController")!;
             var setRate = ccd.GetMethod("SetRefreshRate", BindingFlags.Public | BindingFlags.Static)!;

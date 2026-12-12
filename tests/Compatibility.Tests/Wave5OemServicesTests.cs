@@ -56,7 +56,7 @@ static class Wave5OemServicesTests
         using (var ms = new MemoryStream(coalesced))
         {
             var buf = new List<byte>();
-            string? extracted = AcerAgentProtocol.ReadReply(ms, 20, buf, discardBroadcasts: true, CancellationToken.None).GetAwaiter().GetResult();
+            string? extracted = AcerAgentProtocol.ReadFramedReply(ms, 20, buf, discardBroadcasts: true, CancellationToken.None).GetAwaiter().GetResult();
             check(extracted == "{\"request\":\"OPERATING_MODE\",\"result\":\"0\",\"data\":{\"mode\":4}}",
                 "Wave5: AcerAgentProtocol.ReadReply discards coalesced broadcast and returns matching reply");
         }

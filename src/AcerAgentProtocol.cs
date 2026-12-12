@@ -10,9 +10,9 @@ internal static class AcerAgentProtocol
     // Byte-stream reads may split the ACER header, UTF-8 codepoints or JSON at any position,
     // and AcerAgentService may coalesce frames or emit unsolicited broadcasts lacking "request".
     internal static Task<string?> ReadReply(Stream stream, uint command, CancellationToken token) =>
-        ReadReply(stream, command, new List<byte>(), discardBroadcasts: false, token);
+        ReadFramedReply(stream, command, new List<byte>(), discardBroadcasts: false, token);
 
-    internal static async Task<string?> ReadReply(Stream stream, uint command, List<byte> buffer, bool discardBroadcasts, CancellationToken token)
+    internal static async Task<string?> ReadFramedReply(Stream stream, uint command, List<byte> buffer, bool discardBroadcasts, CancellationToken token)
     {
         byte[] chunk = new byte[4096];
         while (true)

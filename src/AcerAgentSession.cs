@@ -60,7 +60,7 @@ public static partial class AcerAgentClient
         if (packetId == CMD_SET_DEVICE_DATA && !IsAuthorizedWrite()) return null;
         var stream = _reviewedConnection.GetStream();
         await stream.WriteAsync(Frame(packetId, json), token).ConfigureAwait(false);
-        return await AcerAgentProtocol.ReadReply(stream, packetId, _reviewedReadBuffer, discardBroadcasts: true, token).ConfigureAwait(false);
+        return await AcerAgentProtocol.ReadFramedReply(stream, packetId, _reviewedReadBuffer, discardBroadcasts: true, token).ConfigureAwait(false);
     }
 
     private static async Task<string?> SendReviewedSessionAsync(uint packetId, string json, ServiceEvidence service, int timeoutMs)

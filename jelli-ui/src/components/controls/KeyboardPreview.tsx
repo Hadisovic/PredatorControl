@@ -1,6 +1,6 @@
 import { useMemo, type CSSProperties } from 'react'
 import { send } from '../../bridge/client'
-import { computeKeyboardPreview } from '../../bridge/dashboard'
+import { columnPhaseDelayRatio, computeKeyboardPreview } from '../../bridge/dashboard'
 import type { Control, State } from '../../bridge/types'
 
 export function KeyboardPreview({
@@ -17,7 +17,7 @@ export function KeyboardPreview({
 
   return (
     <div
-      className={`keyboard-preview ${preview.effectClass}${preview.isOff ? ' is-off' : ''}`}
+      className={`keyboard-preview ${preview.effectClass} ${preview.direction === 1 ? 'dir-rtl' : 'dir-ltr'}${preview.isOff ? ' is-off' : ''}`}
       style={{
         '--kb-duration': `${preview.durationMs}ms`,
         '--kb-brightness': String(preview.brightnessRatio),
@@ -41,11 +41,13 @@ export function KeyboardPreview({
             const col = z * 4 + (i % 4)
             const centerDist = Math.abs(col - centerCol)
             const twinkleSlot = ((z * 12 + i) * 7) % 12
+            const colPhase = columnPhaseDelayRatio(col, totalCols, preview.direction)
             return (
               <i
                 key={i}
                 style={{
                   '--col-idx': String(col),
+                  '--col-phase': String(colPhase),
                   '--center-dist': String(centerDist),
                   '--twinkle-slot': String(twinkleSlot),
                 } as CSSProperties}

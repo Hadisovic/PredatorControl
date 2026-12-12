@@ -84,7 +84,7 @@ public partial class Form1
                 _cboLightbarMode = null; _btnLightbarColor = null;
                 _lightbarBrightnessSlider = null; _lightbarSpeedSlider = null;
                 _lblLightbarMode = _lblLightbarBrightness = _lblLightbarSpeed = _lblLightbarStatus = null;
-                _lblBrightHdr = null!; _lblSpeedHdr = null!;
+                _lblBrightHdr = null!; _lblSpeedHdr = null!; _lblDirectionHdr = null; _cboRgbDirection = null;
                 _btnAllZones = _btnCustomColor = null!;
                 _btnSaveRgbProfile = _btnNewRgbProfile = _btnDeleteRgbProfile = null!;
                 BuildKeyboardPage(capabilities);

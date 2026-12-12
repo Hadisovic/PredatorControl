@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { computeKeyboardPreview } from '../src/bridge/dashboard.ts'
+import { computeKeyboardPreview, columnPhaseDelayRatio, groupRgbControls } from '../src/bridge/dashboard.ts'
 
 test('static preview maps per-zone colors, brightness, and selected zone highlight', () => {
   const model = computeKeyboardPreview({
@@ -43,4 +43,30 @@ test('animated and rainbow effects resolve effect classes, speed duration, and o
   const zeroBright = computeKeyboardPreview({ zoneCount: 4, rgbMode: 0, brightness: 0 })
   assert.equal(zeroBright.effectClass, 'rgb-fx-off')
   assert.equal(zeroBright.isOff, true)
+})
+
+test('directional effects resolve Left-to-Right and Right-to-Left phases and grouping', () => {
+  const rtl = computeKeyboardPreview(
+    { zoneCount: 4, rgbMode: 3, brightness: 100, speed: 50 },
+    [{ id: 'rgb.direction', value: 1 }]
+  )
+  assert.equal(rtl.direction, 1)
+
+  const ltr = computeKeyboardPreview({ zoneCount: 4, rgbMode: 4, direction: 0, brightness: 100, speed: 50 })
+  assert.equal(ltr.direction, 0)
+
+  // Left-to-Right (0): col 0 is ahead of col 1 in cycle so crest travels col 0 -> col 15
+  assert.ok(columnPhaseDelayRatio(0, 16, 0) < columnPhaseDelayRatio(1, 16, 0))
+  // Right-to-Left (1): col 15 is ahead of col 14 in cycle so crest travels col 15 -> col 0
+  assert.ok(columnPhaseDelayRatio(15, 16, 1) < columnPhaseDelayRatio(14, 16, 1))
+
+  const groups = groupRgbControls([
+    { id: 'rgb.mode' },
+    { id: 'rgb.direction' },
+    { id: 'rgb.all' },
+    { id: 'rgb.zone0' },
+    { id: 'rgb.color' },
+  ], 1)
+  assert.deepEqual(groups.mode.map(c => c.id), ['rgb.mode', 'rgb.direction'])
+  assert.deepEqual(groups.remaining.map(c => c.id), ['rgb.color'])
 })

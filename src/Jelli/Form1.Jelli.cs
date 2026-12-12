@@ -229,6 +229,19 @@ public partial class Form1 : IJelliBackend
         else
         {
             var rgb = new List<JelliControl> { Select("rgb.mode", "Lighting effect", _rgbDropDown) };
+        if (keyboardUi.AllowsDirection(SelectedRgbMode))
+        {
+            rgb.Add(new("rgb.direction", "Effect direction", "select", Math.Clamp(_rgbDirection, 0, 1), true,
+                Choices: [new("Left to right", 0), new("Right to left", 1)]));
+        }
+        _jelliActions["rgb.direction"] = d => {
+            if (!KeyboardControlProjection.From(_wmi.Capabilities).AllowsDirection(SelectedRgbMode))
+                throw new InvalidOperationException("Effect direction is only available for Wave and Shifting.");
+            int dir = d.GetInt32();
+            if (dir is < 0 or > 1) throw new ArgumentException("Invalid RGB direction.");
+            if (InvokeRequired) Invoke(new Action(() => { ApplyRgbDirection(dir); _jelli?.PublishState(); }));
+            else { ApplyRgbDirection(dir); _jelli?.PublishState(); }
+        };
         rgb.Add(Button("rgb.all", "All zones", _btnAllZones));
         for (int i = 0; i < keyboardUi.ZoneCount; i++) rgb.Add(Button($"rgb.zone{i}", $"Zone {i + 1}", _btnZones[i]));
         _jelliActions["rgb.color"] = d => {
@@ -467,6 +480,7 @@ public partial class Form1 : IJelliBackend
                 selectedZone = keyboardUi.Rgb ? _selectedZone : -1,
                 brightness = keyboardUi.Rgb ? (_brightnessSlider?.Value ?? 100) : 100,
                 speed = keyboardUi.Rgb ? (_speedSlider?.Value ?? 50) : 50,
+                direction = keyboardUi.Rgb ? Math.Clamp(_rgbDirection, 0, 1) : 0,
             },
             chassisLighting = new {
                 supported = capabilities.SupportsChassisLogo,

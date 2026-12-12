@@ -159,6 +159,10 @@ namespace PredatorControlApp
                 int savedRgbMode = GetInt(key, "RGB_Mode", 0, 0, 8);
                 int savedBrightness = GetInt(key, "Brightness", 100, 0, 100);
                 int savedSpeed = GetInt(key, "RGB_Speed", 50, 1, 100);
+                int savedDirection = GetInt(key, "RGB_Direction", 0, 0, 1);
+                _rgbDirection = savedDirection;
+                if (_cboRgbDirection != null && _cboRgbDirection.Items.Count >= 2)
+                    _cboRgbDirection.SelectedIndex = savedDirection;
 
                 int savedR = GetInt(key, "RGB_R", 0, 0, 255);
                 int savedG = GetInt(key, "RGB_G", 230, 0, 255);

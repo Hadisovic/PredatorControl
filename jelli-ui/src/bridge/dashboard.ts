@@ -97,10 +97,10 @@ export function groupRgbControls<T extends {id: string}>(controls: T[], zoneCoun
   const zones = ['rgb.all', ...Array.from({length: count}, (_, i) => `rgb.zone${i}`)]
     .flatMap(id => count ? controls.filter(c => c.id === id) : [])
   return {
-    mode: controls.filter(c => c.id === 'rgb.mode'),
+    mode: controls.filter(c => c.id === 'rgb.mode' || c.id === 'rgb.direction'),
     zones,
     presets: controls.filter(c => /^rgb\.preset\d+$/.test(c.id)),
-    remaining: controls.filter(c => c.id !== 'rgb.mode' && c.id !== 'rgb.all' && !/^rgb\.zone\d+$/.test(c.id) && !/^rgb\.preset\d+$/.test(c.id))
+    remaining: controls.filter(c => c.id !== 'rgb.mode' && c.id !== 'rgb.direction' && c.id !== 'rgb.all' && !/^rgb\.zone\d+$/.test(c.id) && !/^rgb\.preset\d+$/.test(c.id))
   }
 }
 
@@ -137,9 +137,18 @@ export interface KeyboardPreviewModel {
   isOff: boolean
   brightnessRatio: number
   durationMs: number
+  direction: 0 | 1
   activeColor: string
   allZonesSelected: boolean
   zones: { color: string; isSelected: boolean }[]
+}
+
+// Negative phase fraction for a column so CSS animations progress Left->Right (0) or Right->Left (1).
+export function columnPhaseDelayRatio(col: number, totalCols: number, direction: 0 | 1): number {
+  const safeTotal = Math.max(1, totalCols)
+  const clampedCol = Math.max(0, Math.min(safeTotal - 1, col))
+  const dirCol = direction === 1 ? clampedCol : (safeTotal - 1 - clampedCol)
+  return -dirCol / safeTotal
 }
 
 export function computeKeyboardPreview(
@@ -152,6 +161,7 @@ export function computeKeyboardPreview(
     selectedZone?: number
     brightness?: number
     speed?: number
+    direction?: number
   } | undefined,
   controls: { id: string; value?: unknown; accent?: string | null }[] = []
 ): KeyboardPreviewModel {
@@ -180,6 +190,10 @@ export function computeKeyboardPreview(
     ? keyboard.speed
     : typeof speedCtrl?.value === 'number' ? speedCtrl.value : 50
   const speed = Math.max(1, Math.min(100, Math.round(rawSpeed)))
+
+  const dirCtrl = controls.find(c => c.id === 'rgb.direction')
+  const rawDir = typeof keyboard?.direction === 'number' ? keyboard.direction : dirCtrl?.value
+  const direction: 0 | 1 = rawDir === 1 ? 1 : 0
 
   const zoneColors: string[] = []
   for (let i = 0; i < count; i++) {
@@ -217,6 +231,7 @@ export function computeKeyboardPreview(
     isOff,
     brightnessRatio: rgbMode === 8 ? 0 : brightness / 100,
     durationMs,
+    direction,
     activeColor,
     allZonesSelected,
     zones,

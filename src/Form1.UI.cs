@@ -1080,6 +1080,9 @@ namespace PredatorControlApp
                 _rgbDropDown = new PredatorDropDown();
                 foreach (var name in RgbModeNames) _rgbDropDown.Items.Add(name);
                 SelectRgbMode(0);
+                if (_cboRgbDirection?.Parent == null) _cboRgbDirection?.Dispose();
+                _cboRgbDirection = null;
+                _lblDirectionHdr = null;
                 if (_cboRgbProfiles?.Parent == null) _cboRgbProfiles?.Dispose();
                 _cboRgbProfiles = new PredatorDropDown();
                 if (_speedSlider?.Parent == null) _speedSlider?.Dispose();
@@ -1237,6 +1240,30 @@ namespace PredatorControlApp
                     int mode = SelectedRgbMode;
                     ApplyRgbModeFromDropdown(mode);
                 };
+
+                if (keyboardUi.SupportsDirection)
+                {
+                    y += S(28) + S(16);
+                    _lblDirectionHdr = MakeLabel("EFFECT DIRECTION:", pad, y, FontSectionHeader, Color.FromArgb(120, 120, 135));
+                    y += S(20);
+                    _cboRgbDirection = new PredatorDropDown { Location = new Point(pad, y), Size = new Size(contentW, dropH) };
+                    _cboRgbDirection.Items.Add("Left to right");
+                    _cboRgbDirection.Items.Add("Right to left");
+                    _cboRgbDirection.SelectedIndex = Math.Clamp(_rgbDirection, 0, 1);
+                    _cboRgbDirection.SelectedIndexChanged += (s, e) =>
+                    {
+                        if (_isGameSyncOverriding || _restoringLighting) return;
+                        ApplyRgbDirection(_cboRgbDirection.SelectedIndex);
+                    };
+                    _buildTarget.Controls.Add(_cboRgbDirection);
+                    y += dropH - S(28);
+                }
+                else
+                {
+                    if (_cboRgbDirection?.Parent == null) _cboRgbDirection?.Dispose();
+                    _cboRgbDirection = null;
+                    _lblDirectionHdr = null;
+                }
 
                 UpdateRgbControlsState(SelectedRgbMode);
             }
@@ -1990,6 +2017,7 @@ namespace PredatorControlApp
             if (_brightnessSlider != null) { _brightnessSlider.Left = pad; _brightnessSlider.Width = sliderW; }
             if (_lblSpeedHdr != null) _lblSpeedHdr.Left = midX + S(10);
             if (_speedSlider != null) { _speedSlider.Left = midX + S(10); _speedSlider.Width = Math.Max(S(80), pad + contentW - (midX + S(10))); }
+            if (_cboRgbDirection != null) { _cboRgbDirection.Left = pad; _cboRgbDirection.Width = contentW; }
 
             if (_btnAutoRepair != null) { _btnAutoRepair.Left = pad; _btnAutoRepair.Width = contentW; }
             if (_btnConfigureGames != null) { _btnConfigureGames.Left = pad; _btnConfigureGames.Width = contentW; }

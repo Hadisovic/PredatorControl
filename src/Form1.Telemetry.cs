@@ -260,7 +260,8 @@ namespace PredatorControlApp
                     byte r = profile.RgbR >= 0 ? (byte)Math.Clamp(profile.RgbR, 0, 255) : _wmi.LastR;
                     byte g = profile.RgbG >= 0 ? (byte)Math.Clamp(profile.RgbG, 0, 255) : _wmi.LastG;
                     byte b = profile.RgbB >= 0 ? (byte)Math.Clamp(profile.RgbB, 0, 255) : _wmi.LastB;
-                    await Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0));
+                    byte dir = (byte)Math.Clamp(_rgbDirection, 0, 1);
+                    await Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, dir));
                 }
 
                 if (IsDisposed) return;

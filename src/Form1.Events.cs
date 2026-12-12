@@ -593,7 +593,7 @@ namespace PredatorControlApp
             {
                 byte bright = (byte)_brightnessSlider.Value;
                 byte speed = GetMappedSpeed();
-                byte dir = (byte)_wmi.Direction;
+                byte dir = (byte)Math.Clamp(_rgbDirection, 0, 1);
                 _ = Task.Run(() => _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, dir));
             }
 
@@ -650,6 +650,30 @@ namespace PredatorControlApp
 
             if (_speedSlider != null)
                 _speedSlider.Enabled = keyboardUi.EffectSpeed && mode != 0 && mode != 8;
+
+            if (_cboRgbDirection != null)
+                _cboRgbDirection.Enabled = keyboardUi.AllowsDirection(mode);
+        }
+
+        internal void ApplyRgbDirection(int direction)
+        {
+            var keyboardUi = KeyboardControlProjection.From(_wmi.Capabilities);
+            if (_restoringLighting || !keyboardUi.Rgb) return;
+
+            int clamped = Math.Clamp(direction, 0, 1);
+            _rgbDirection = clamped;
+            if (_cboRgbDirection != null && _cboRgbDirection.SelectedIndex != clamped)
+            {
+                bool prev = _restoringLighting;
+                _restoringLighting = true;
+                try { _cboRgbDirection.SelectedIndex = clamped; }
+                finally { _restoringLighting = prev; }
+            }
+
+            SaveState("KeyboardLightingConfigured", 1);
+            SaveState("RGB_Direction", clamped);
+            if (keyboardUi.AllowsDirection(SelectedRgbMode))
+                _ = Task.Run(() => _wmi.SetDirection((byte)clamped));
         }
 
         private void ApplyRgbModeFromDropdown(int mode)
@@ -661,6 +685,7 @@ namespace PredatorControlApp
 
             byte bright = (byte)_brightnessSlider.Value;
             byte speed = GetMappedSpeed();
+            byte dir = (byte)Math.Clamp(_rgbDirection, 0, 1);
 
             if (mode == 8) // Off
             {
@@ -677,13 +702,13 @@ namespace PredatorControlApp
             {
                 _speedSlider.Enabled = keyboardUi.EffectSpeed;
                 byte r = _wmi.LastR, g = _wmi.LastG, b = _wmi.LastB;
-                _ = Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, 0));
+                _ = Task.Run(() => _wmi.SetRgbMode(mode, r, g, b, bright, speed, dir));
             }
             else // Breathing (1), Shifting (4), Zoom (5), Meteor (6), Twinkling (7) - custom colors supported
             {
                 _speedSlider.Enabled = keyboardUi.EffectSpeed;
                 Color c = _colorPicker.Color;
-                _ = Task.Run(() => _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, 0));
+                _ = Task.Run(() => _wmi.SetRgbMode(mode, c.R, c.G, c.B, bright, speed, dir));
             }
 
             if (SelectedRgbMode != mode)

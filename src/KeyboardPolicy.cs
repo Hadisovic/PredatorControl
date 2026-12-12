@@ -46,8 +46,10 @@ public sealed record KeyboardControlProjection(bool Rgb, int ZoneCount, IReadOnl
             keyboard.FixedColor, keyboard.Evidence);
     }
 
+    public bool SupportsDirection => Rgb && Effects.Any(effect => effect is 3 or 4);
     public bool AllowsEffect(int effect) => Rgb && Effects.Contains(effect);
     public bool AllowsZone(int zone) => Rgb && zone >= 0 && zone < ZoneCount;
+    public bool AllowsDirection(int effect) => Rgb && (effect is 3 or 4) && AllowsEffect(effect);
 }
 
 public sealed record KeyboardState(bool? Enabled, bool? IdleTimeout, string Status);

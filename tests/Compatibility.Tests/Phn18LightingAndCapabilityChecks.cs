@@ -63,6 +63,15 @@ internal static class Phn18LightingAndCapabilityChecks
             Thread.Sleep(30);
             check(io.LightingPayloads.Count == beforeDir, "SetDirection in static mode does not resend SetGamingKBBacklight");
 
+            // Wave mode (3) direction wire bytes: 0 -> 1 (Left-to-Right), 1 -> 2 (Right-to-Left)
+            io.LightingPayloads.Clear();
+            controller.SetRgbMode(3, 0, 230, 180, 100, 5, 0);
+            SpinWait.SpinUntil(() => io.LightingPayloads.Count >= 1, 2000);
+            check(io.LightingPayloads.Count == 1 && io.LightingPayloads[0][4] == 1, "Wave Left-to-Right direction=0 sends wire byte 1");
+            controller.SetDirection(1);
+            SpinWait.SpinUntil(() => io.LightingPayloads.Count >= 2, 2000);
+            check(io.LightingPayloads.Count == 2 && io.LightingPayloads[1][4] == 2, "Wave Right-to-Left direction=1 sends wire byte 2");
+
             // Single-zone update executes full 3-step sequence
             io.GamingLedPayloads.Clear();
             io.LightingPayloads.Clear();

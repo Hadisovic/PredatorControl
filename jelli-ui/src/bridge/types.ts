@@ -123,7 +123,7 @@ export interface State {
     kind: 'unknown' | 'binary' | 'rgb' | 'none'; supportsRgb: boolean; zoneCount?: number; effects?: number[]; fixedColor?: string | null;
     supportsBrightness: boolean; supportsEffectSpeed?: boolean; supportsPower?: boolean; supportsIdleTimeout?: boolean;
     evidence: string; notice: string;
-    rgbMode?: number; zoneColors?: string[]; activeColor?: string | null; selectedZone?: number; brightness?: number; speed?: number;
+    rgbMode?: number; zoneColors?: string[]; activeColor?: string | null; selectedZone?: number; brightness?: number; speed?: number; direction?: number;
   };
   chassisLighting?: ChassisLighting;
   featureRegistry?: FeatureDescriptor[];

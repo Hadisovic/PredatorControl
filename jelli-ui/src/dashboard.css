@@ -445,13 +445,13 @@
   animation: kbSpectrum var(--kb-duration, 2600ms) linear infinite;
 }
 
-/* 3: Wave (left-to-right rainbow wave across columns 0..15) */
+/* 3: Wave (directional rainbow wave matching hardware Left-to-Right / Right-to-Left) */
 .dashboard .keyboard-preview.rgb-fx-wave:not(.is-off) button {
   background: #ffffff08;
 }
 .dashboard .keyboard-preview.rgb-fx-wave:not(.is-off) i {
   animation: kbSpectrum var(--kb-duration, 2600ms) linear infinite;
-  animation-delay: calc(var(--col-idx, 0) * var(--kb-duration, 2600ms) / -16);
+  animation-delay: calc(var(--kb-duration, 2600ms) * var(--col-phase, 0));
 }
 
 @keyframes kbSpectrum {
@@ -463,10 +463,10 @@
   83%      { border-color: #b54bff; background: #b54bff3d; box-shadow: 0 0 6px #b54bff4d; }
 }
 
-/* 4: Shifting (flowing blocks sweeping across columns) */
+/* 4: Shifting (directional flowing blocks sweeping across columns) */
 .dashboard .keyboard-preview.rgb-fx-shifting:not(.is-off) i {
   animation: kbShifting var(--kb-duration, 2600ms) ease-in-out infinite;
-  animation-delay: calc(var(--col-idx, 0) * var(--kb-duration, 2600ms) / -16);
+  animation-delay: calc(var(--kb-duration, 2600ms) * var(--col-phase, 0));
 }
 @keyframes kbShifting {
   0%, 100% {
@@ -498,10 +498,10 @@
   }
 }
 
-/* 6: Meteor (fast bright streak sweeping left-to-right with fade trail) */
+/* 6: Meteor (fast bright streak sweeping across columns with fade trail) */
 .dashboard .keyboard-preview.rgb-fx-meteor:not(.is-off) i {
   animation: kbMeteor var(--kb-duration, 1800ms) linear infinite;
-  animation-delay: calc(var(--col-idx, 0) * var(--kb-duration, 1800ms) / -16);
+  animation-delay: calc(var(--kb-duration, 1800ms) * var(--col-phase, 0));
 }
 @keyframes kbMeteor {
   0% {

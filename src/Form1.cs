@@ -204,6 +204,9 @@ namespace PredatorControlApp
 
         // RGB Controls
         private PredatorDropDown _rgbDropDown = null!;
+        private PredatorDropDown? _cboRgbDirection;
+        private Label? _lblDirectionHdr;
+        private int _rgbDirection;
         private PredatorButton _btnCustomColor = null!;
         private readonly PredatorButton[] _btnPresetColors = new PredatorButton[6];
         private readonly PredatorButton[] _btnZones = new PredatorButton[4];
@@ -537,6 +540,7 @@ namespace PredatorControlApp
                 if (_brightnessSlider?.Parent == null) try { _brightnessSlider?.Dispose(); } catch { }
                 if (_speedSlider?.Parent == null) try { _speedSlider?.Dispose(); } catch { }
                 if (_rgbDropDown?.Parent == null) try { _rgbDropDown?.Dispose(); } catch { }
+                if (_cboRgbDirection?.Parent == null) try { _cboRgbDirection?.Dispose(); } catch { }
                 if (_cboRgbProfiles?.Parent == null) try { _cboRgbProfiles?.Dispose(); } catch { }
                 try { _gameSyncTransitionLock.Dispose(); } catch { }
                 base.OnFormClosing(e);

@@ -31,7 +31,7 @@ internal static partial class ReadOnlyCollector
     public static DiagnosticReport Collect()
     {
         var report = new DiagnosticReport { Mode = "read-only" };
-        report.Logs.Add($"[{DateTime.UtcNow:O}] Starting read-only diagnostic collection (v1.4.5-dev).");
+        report.Logs.Add($"[{DateTime.UtcNow:O}] Starting read-only diagnostic collection (v1.4.5).");
 
         CollectSystemIdentity(report);
         CollectSmbiosType172(report);

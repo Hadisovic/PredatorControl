@@ -6,35 +6,32 @@
 
 **A control panel and desktop companion for compatible Acer Predator and Nitro laptops.**
 
-[Download 1.4.4](https://github.com/Hadisovic/PredatorControl/releases/tag/v1.4.4) · [Source](https://github.com/Hadisovic/PredatorControl/tree/revisions) · [Report a problem](https://github.com/Hadisovic/PredatorControl/issues)
+[Download 1.4.5](https://github.com/Hadisovic/PredatorControl/releases/tag/v1.4.5) · [Source](https://github.com/Hadisovic/PredatorControl/tree/revisions) · [Report a problem](https://github.com/Hadisovic/PredatorControl/issues)
 
 Windows 10 (2004 or later) / Windows 11 · x64 · Administrator approval required
 
 </div>
 
-## What's new in 1.4.4
+## What's new in 1.4.5
 
-- **RGB Keyboard Enhancements**: Dynamic multi-zone RGB keyboard detection (4 zones across all supported Predator & Nitro RGB models) and clean Fixed-Red single-color backlight handling on older Nitro models without hardcoded model lists.
-- **Hardware GPU MUX Switch**: Added direct ACPI WMI MUX switching when OEM services are absent. Fixed MUX control disappearing when booted in Discrete GPU Only mode (where the iGPU is powered down by hardware).
-- **Dynamic Hardware Compatibility**: Enhanced support across 64+ Acer Predator and Nitro models with dynamic protocol discovery.
-- **Power & Performance Switching**: Reliable direct WMI and ACPI operation mode switching (Quiet, Balanced, Performance, Turbo, Eco) with confirmed firmware state readback.
-- **Fan Curve Editor & Limits**: Visual limit guideline and shaded deadzone enforcing hardware minimum fan floor (10% floor) on supported channels.
-- **Display & Overdrive**: 3ms LCD Overdrive support and refresh rate controls on high-refresh panels.
-- **Restored OSD Descriptors**: Rich performance mode descriptors in the gaming on-screen display overlay.
-- **Installer & Portable Optimizations**: Single portable EXE and clean offline setup installer without external runtime dependencies.
+- **Capability-Driven Architecture (82-Model OEM Catalog)**: Dynamic SMBIOS Type-172 and interface-backed capability resolution (Supporting, Unsupported, Restricted by Power/Firmware, Temporarily Unavailable) across Predator and Nitro laptops without speculative writes.
+- **PHN18-71 & 2024+ Lighting Overhaul**: Full 3-step EC 4-zone RGB initialization (`SetGamingLED` → `SetGamingKBBacklight` → `SetGamingRgbKb`), Rear/Cover Logo (`SetGamingLEDColor` / `SetGamingLEDBehavior`), Lightbar controls, USB/EC HID lighting transports, and Windows Dynamic Lighting conflict detection.
+- **Live Reactive Keyboard RGB Preview & Direction**: Jelli Keyboard tab renders live 4-zone Static colors, Breathing, Neon, Wave, Shifting, Zoom, Meteor, and Twinkling effects with brightness, speed, and hardware-matched Left-to-Right / Right-to-Left direction controls.
+- **Game Sync Overhaul**: Overhauled Classic & native Jelli Game Sync editors with per-game power, cooling, custom fan bounds, 4-zone RGB profile matching, **Pick Running App**, and zero-polling idle monitoring.
+- **Cooling, Power & Reliability**: Rolling-average hysteresis fan curves with crash recovery, WMI direct performance modes for PredatorSense 5.2 & NitroSense 3 models, faster Jelli drag responsiveness, and hardened startup/UAC & WebView2 lifecycle handling.
 
 ## Choose your download
 
 | Download | Best for | What happens |
 |---|---|---|
-| [Installer](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.4/PredatorControl-Setup-1.4.4.exe) | Regular use on one laptop | Installs the app, adds Start Menu and desktop shortcuts and provides an uninstaller. |
-| [Portable EXE](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.4/PredatorControl-Portable-1.4.4.exe) | Running without a conventional installation | Run one EXE; no shortcut or startup task is created unless you enable startup. |
+| [Installer](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.5/PredatorControl-Setup-1.4.5.exe) | Regular use on one laptop | Installs the app, adds Start Menu and desktop shortcuts and provides an uninstaller. |
+| [Portable EXE](https://github.com/Hadisovic/PredatorControl/releases/download/v1.4.5/PredatorControl-Portable-1.4.5.exe) | Running without a conventional installation | Run one EXE; no shortcut or startup task is created unless you enable startup. |
 
 Both contain the complete application and runtime. Jelli uses the Microsoft Edge WebView2 Runtime already installed on Windows. Classic remains available if WebView2 is unavailable.
 
 ### Install
 
-1. Run **PredatorControl-Setup-1.4.4.exe**.
+1. Run **PredatorControl-Setup-1.4.5.exe**.
 2. Open it and approve Windows administrator access.
 3. Leave **Start Predator Control with Windows** checked, or clear it if you prefer manual launch.
 4. Leave **Launch PredatorControl** checked on the finish page to open the app, or launch it later from the desktop shortcut or Start Menu.
@@ -45,7 +42,7 @@ The app installs beneath Program Files. You can delete the downloaded setup file
 
 ### Run portable
 
-1. Keep **PredatorControl-Portable-1.4.4.exe** in a convenient local folder.
+1. Keep **PredatorControl-Portable-1.4.5.exe** in a convenient local folder.
 2. Open it and approve Windows administrator access.
 3. Enable Jelli if the Windows WebView2 Runtime is installed. Classic remains available without it.
 
@@ -108,7 +105,7 @@ Close the old app, then run the new installer or portable EXE. This packaging re
 
 For an older portable startup installation, use the new app to turn **Start with Windows** off and on again so future launches use the new copy. Setup refreshes startup registration when its startup option is selected.
 
-This release reports version **1.4.4**.
+This release reports version **1.4.5**.
 
 > [!TIP]
 > **Jelli troubleshooting after an update**: If Jelli does not work or displays an error after updating from an earlier version, open `C:\Program Files` and delete the `PredatorControlData` folder to allow a clean initialization, then re-launch the application.

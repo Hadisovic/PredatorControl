@@ -59,7 +59,7 @@ internal static class Program
 
     private static void PrintHelp()
     {
-        Console.WriteLine("PredatorControl-Diag-1.4.5-dev");
+        Console.WriteLine("PredatorControl-Diag-1.4.5");
         Console.WriteLine("  --read-only        Collect sanitized system, service, WMI, HID, and capability diagnostics (default)");
         Console.WriteLine("  --guided-test      Interactive PHN18-71 lighting verification (requires typing YES)");
         Console.WriteLine("  --out-dir <path>   Output directory for JSON/MD/log reports");

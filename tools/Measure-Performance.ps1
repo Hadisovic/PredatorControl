@@ -73,7 +73,7 @@ function Measure-Target([string]$Name, [string]$Root) {
     }
 }
 
-$diagExe = Join-Path $TestBuildsDir "PredatorControl-Diag-1.4.5-dev.exe"
+$diagExe = Join-Path $TestBuildsDir "PredatorControl-Diag-1.4.5.exe"
 $diagMetrics = $null
 if (Test-Path $diagExe) {
     $tmpDiag = Join-Path ([IO.Path]::GetTempPath()) ("pc-perf-diag-" + [Guid]::NewGuid().ToString("N"))
@@ -99,15 +99,15 @@ if (Test-Path $diagExe) {
     }
 }
 
-$portableExe = Join-Path $TestBuildsDir "PredatorControl-Portable-1.4.5-dev.exe"
-$setupExe = Join-Path $TestBuildsDir "PredatorControl-Setup-1.4.5-dev.exe"
+$portableExe = Join-Path $TestBuildsDir "PredatorControl-Portable-1.4.5.exe"
+$setupExe = Join-Path $TestBuildsDir "PredatorControl-Setup-1.4.5.exe"
 
 $result = [ordered]@{
     timestampUtc = (Get-Date).ToUniversalTime().ToString("O")
     gitBranch = (git -C $DevRoot rev-parse --abbrev-ref HEAD).Trim()
     gitCommit = (git -C $DevRoot rev-parse --short HEAD).Trim()
     baseline = Measure-Target -Name "PredatorControl-Baseline-v1.4.4" -Root $BaselineRoot
-    development = Measure-Target -Name "PredatorControl-Development-1.4.5-dev" -Root $DevRoot
+    development = Measure-Target -Name "PredatorControl-Development-1.4.5" -Root $DevRoot
     diagnosticsCli = $diagMetrics
     packagedArtifacts = [ordered]@{
         portableExeBytes = if (Test-Path $portableExe) { (Get-Item $portableExe).Length } else { $null }

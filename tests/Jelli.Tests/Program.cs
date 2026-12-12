@@ -85,7 +85,7 @@ internal sealed class NoHardwareBackend : IJelliBackend
 {
     public object State(JelliSettings settings) => new
     {
-        device = "Jelli smoke test — no hardware", theme = "PredatorTeal", version = "1.4.4", revision = 0,
+        device = "Jelli smoke test — no hardware", theme = "PredatorTeal", version = "1.4.5", revision = 0,
         telemetry = new { }, powerMode = "N/A", fanMode = "N/A", gpuMode = "N/A", doubleClickMs = 500,
         sections = Sections(), menu = Array.Empty<object>(), monitors = Array.Empty<object>(), overlay = false,
         settings,

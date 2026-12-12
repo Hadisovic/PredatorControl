@@ -2,7 +2,7 @@ namespace PredatorControl.Diagnostics;
 
 internal sealed class DiagnosticReport
 {
-    public string BackendVersion { get; init; } = "1.4.5-dev";
+    public string BackendVersion { get; init; } = "1.4.5";
     public string TimestampUtc { get; init; } = DateTime.UtcNow.ToString("O");
     public string Mode { get; init; } = "read-only";
     public SystemIdentityInfo System { get; init; } = new();
